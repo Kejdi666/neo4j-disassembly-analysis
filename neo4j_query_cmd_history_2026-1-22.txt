@@ -1,0 +1,3531 @@
+MATCH (n:Component) RETURN n LIMIT 25;
+
+MATCH (n:Component) RETURN n LIMIT 25;
+
+(Part_A)-[:REMOVE {name:'Action 37', label:'c6 Adhesive', tool:'Tweezers', time:6}]->(Part_B);
+
+MATCH (n:Action) RETURN n LIMIT 25;
+
+MATCH (n:Component) RETURN n LIMIT 25;
+
+MATCH (n:Component) RETURN n LIMIT 25;
+
+MATCH (a)-[r:REMOVE]->(b)
+RETURN r.id AS action,
+       a.name AS fromPart,
+       b.name AS toPart,
+       r.tool AS tool,
+       r.time AS seconds
+ORDER BY toInteger(replace(r.id,'Action ',''));  // sorts 1..N;
+
+MATCH (a)-[r:REMOVE]->(b)
+WHERE r.id IN ['Action 36','Action 37','Action 38']
+RETURN r.id AS action, a.name AS fromPart, b.name AS toPart, r.tool AS tool, r.time AS seconds
+ORDER BY action;
+
+MATCH (a)-[r:REMOVE {id:'Action 36'}]->(b)
+RETURN a.name AS fromPart, b.name AS toPart, r.tool AS tool, r.time AS seconds, r;
+
+// Neo4j Desktop / Browser with APOC installed:
+MATCH (a)-[r:REMOVE]->(b)
+WITH r.id AS action, a.name AS fromPart, b.name AS toPart, r.tool AS tool, r.time AS seconds
+CALL apoc.export.csv.query("
+WITH $rows AS rows
+UNWIND rows AS r
+RETURN r.action AS action, r.fromPart AS fromPart, r.toPart AS toPart, r.tool AS tool, r.seconds AS seconds
+","action_lookup.csv",{params:{rows:collect({action:action,fromPart:fromPart,toPart:toPart,tool:tool,seconds:seconds})}})
+YIELD file RETURN file;
+
+MATCH (t:Component|Connector)<-[:REMOVES]-(rem:Action)
+MATCH (s:Start)
+MATCH p=(s)-[:NEXT_STEP*0..100]->(rem)
+WITH t, p, [n IN nodes(p) WHERE n:Action] AS acts
+WITH t, acts,
+     reduce(ttl=0, a IN acts | ttl + coalesce(a.time,1)) AS total_time
+ORDER BY t.name, total_time ASC, size(acts) ASC
+WITH t, collect({acts:acts,total:total_time})[0] AS best
+RETURN t.name AS part,
+       size(best.acts) AS steps,
+       best.total AS total_time_min,
+       [a IN best.acts | a.name] AS path
+ORDER BY part;
+
+MATCH (n:Component) RETURN n LIMIT 25;
+
+MATCH (n:End) RETURN n LIMIT 25;
+
+MATCH (n:Start) RETURN n LIMIT 25;
+
+MATCH p=()-[:MADE_OF]->() RETURN p LIMIT 25;
+
+MATCH (n:Start) RETURN n LIMIT 25;
+
+// Tool sequence & tool-switches per best route
+MATCH (t:Component|Connector)<-[:REMOVES]-(rem:Action)
+MATCH (s:Start)
+MATCH p=(s)-[:NEXT_STEP*0..100]->(rem)
+WITH t, p, [n IN nodes(p) WHERE n:Action] AS acts
+WITH t, acts, reduce(ttl=0.0, a IN acts | ttl + coalesce(a.time,1.0)) AS total_time
+ORDER BY t.name, total_time ASC, size(acts) ASC
+WITH t, collect({acts:acts,total:total_time})[0] AS best
+UNWIND best.acts AS a
+OPTIONAL MATCH (a)-[:REQUIRES_TOOL]->(tool:Tool)
+WITH t, best, collect(tool.name) AS tool_seq
+WITH t.name AS part,
+     size(best.acts) AS steps,
+     best.total AS total_time_min,
+     tool_seq,
+     reduce(sw=0, i IN range(0,size(tool_seq)-2) |
+            sw + CASE WHEN tool_seq[i] IS NOT NULL
+                        AND tool_seq[i+1] IS NOT NULL
+                        AND tool_seq[i] <> tool_seq[i+1] THEN 1 ELSE 0 END) AS tool_switches,
+     [a IN best.acts | a.name] AS path
+RETURN part, steps, total_time_min, tool_switches, tool_seq AS tools_in_order, path
+ORDER BY part;
+
+// Minimal-time Start→…→remover chain for ALL parts
+MATCH (t:Component|Connector)<-[:REMOVES]-(rem:Action)
+MATCH (s:Start)
+MATCH p=(s)-[:NEXT_STEP*0..100]->(rem)
+WITH t, p, [n IN nodes(p) WHERE n:Action] AS acts
+WITH t, acts,
+     reduce(ttl=0.0, a IN acts | ttl + coalesce(a.time, 1.0)) AS total_time
+ORDER BY t.name, total_time ASC, size(acts) ASC
+WITH t, collect({acts:acts,total:total_time})[0] AS best
+RETURN t.name AS part,
+       size(best.acts) AS steps,
+       best.total       AS total_time_min,
+       [a IN best.acts | a.name] AS path
+ORDER BY part;
+
+MATCH (n:Start) RETURN n LIMIT 25;
+
+MATCH (n:Start) RETURN n LIMIT 25;
+
+// one-time setup
+MATCH (p:Component|Connector)
+SET p.display = coalesce(p.name,'(unnamed)') + '  [' + coalesce(p.id,'') + ']';
+
+MATCH (a:Action)
+SET a.display = a.name + ' | t=' + toString(coalesce(a.time,1)) + 'm';
+
+// Quick label counts
+MATCH (n) RETURN labels(n) AS labels, count(*) AS cnt
+UNION ALL
+MATCH ()-[r]->() RETURN [type(r)] AS labels, count(*) AS cnt;
+
+:param part => 'PCB';
+
+MATCH (t:Component|Connector {name:$part})<-[:REMOVES]-(rem:Action)
+MATCH p=(root:Action)-[:NEXT_STEP*0..]->(rem)
+WHERE NOT (:Action)-[:NEXT_STEP]->(root)
+WITH t, rem, p ORDER BY length(p) DESC
+WITH t, head(collect(p)) AS p
+UNWIND nodes(p) AS a
+OPTIONAL MATCH (a)-[:REQUIRES_TOOL]->(tool:Tool)
+RETURN t.name AS part,
+       a.name AS action,
+       coalesce(a.time,1) AS time_min,
+       collect(DISTINCT tool.name) AS tools;
+
+MATCH (a:Action)
+OPTIONAL MATCH (a)-[:REQUIRES_TOOL]->(t:Tool)
+RETURN a.name AS action,
+       coalesce(a.time,1) AS time_min,
+       a.op AS op,
+       collect(DISTINCT t.name) AS tools
+ORDER BY action;
+
+// Does each part have a Start→…→remover path?
+MATCH (t:Component|Connector)<-[:REMOVES]-(rem:Action)
+OPTIONAL MATCH (s:Start), p=(s)-[:NEXT_STEP*0..]->(rem)
+RETURN t.name AS part, p IS NOT NULL AS has_path
+ORDER BY part;
+
+:param part => 'Top Housing';   // change as needed
+
+MATCH (t:Component|Connector {name:$part})<-[:REMOVES]-(rem:Action)
+MATCH p = (root:Action)-[:NEXT_STEP*0..100]->(rem)
+WHERE NOT (:Action)-[:NEXT_STEP]->(root)
+WITH t, p, [n IN nodes(p) WHERE n:Action] AS acts
+WITH t, p, acts,
+     reduce(ttl = 0, a IN acts | ttl + coalesce(a.time, 1)) AS total_time
+ORDER BY total_time ASC, size(acts) ASC
+LIMIT 1
+
+UNWIND nodes(p) AS a
+OPTIONAL MATCH (a)-[:REQUIRES_TOOL]->(tool:Tool)
+RETURN p AS chain,
+       [toolName IN collect(tool.name) WHERE toolName IS NOT NULL] AS tool_sequence,
+       t;
+
+:param part => 'Top Housing';   // change to the part you want
+
+MATCH (t:Component|Connector {name:$part})<-[:REMOVES]-(rem:Action)
+MATCH p = (root:Action)-[:NEXT_STEP*0..100]->(rem)
+WHERE NOT (:Action)-[:NEXT_STEP]->(root)
+
+// Calculate total time over the action nodes in each candidate path
+WITH t, p, [n IN nodes(p) WHERE n:Action] AS acts
+WITH t, p, acts,
+     reduce(ttl = 0, a IN acts | ttl + coalesce(a.time, 1)) AS total_time
+ORDER BY total_time ASC, size(acts) ASC       // min time, then fewer steps
+LIMIT 1
+
+UNWIND nodes(p) AS a
+OPTIONAL MATCH rtool = (a)-[:REQUIRES_TOOL]->(:Tool)
+RETURN p AS chain, total_time, collect(rtool) AS toolEdges, t;
+
+// Longest chain to the remover for a chosen part (plus tool edges)
+:param part => 'Top Housing';   // change to 'PCB', 'Connector 24', etc.
+
+MATCH (t:Component|Connector {name:$part})<-[:REMOVES]-(rem:Action)
+MATCH p = (root:Action)-[:NEXT_STEP*0..100]->(rem)
+WHERE NOT (:Action)-[:NEXT_STEP]->(root)      // root has no incoming NEXT_STEP
+WITH t, rem, p
+ORDER BY length(p) DESC                        // pick the longest prerequisite chain
+LIMIT 1
+
+// Optional tool edges for the nodes in that path
+UNWIND nodes(p) AS a
+OPTIONAL MATCH rtool = (a)-[:REQUIRES_TOOL]->(:Tool)
+RETURN p AS chain, collect(rtool) AS toolEdges, t;
+
+// 0a) See what part names exist
+MATCH (t:Component|Connector)
+RETURN t.name ORDER BY t.name;
+
+// 0b) Verify your parameter value actually exists
+:param part => 'Top Housing';   // change to 'PCB', 'Connector 24', etc.
+MATCH (t:Component|Connector {name:$part})
+RETURN t;
+
+// 0c) Confirm that a remover Action exists for this part
+MATCH (t:Component|Connector {name:$part})<-[:REMOVES]-(rem:Action)
+RETURN rem.name AS remover;
+
+:param part => 'Top Housing';   // change to 'PCB', 'Connector 24', etc.
+
+// Longest valid chain into the remover (includes prerequisites) + tools
+MATCH (t:Component|Connector {name:$part})<-[:REMOVES]-(rem:Action)
+MATCH p=(root:Action)-[:NEXT_STEP*0..]->(rem)
+WHERE NOT (:Action)-[:NEXT_STEP]->(root)
+WITH t, rem, p
+ORDER BY length(p) DESC
+WITH t, head(collect(p)) AS p
+UNWIND nodes(p) AS a
+OPTIONAL MATCH rtool=(a)-[:REQUIRES_TOOL]->(:Tool)
+RETURN p, rtool, t;
+
+// Minimal-time route per part + tools in order + tool switches
+MATCH (t:Component|Connector)<-[:REMOVES]-(rem:Action)
+MATCH (s:Start)
+MATCH p=(s)-[:NEXT_STEP*0..100]->(rem)
+WITH t, p, [n IN nodes(p) WHERE n:Action] AS acts
+WITH t, acts,
+     reduce(ttl=0, a IN acts | ttl + coalesce(a.time,1)) AS total_time,
+     [a IN acts | head([(a)-[:REQUIRES_TOOL]->(tool) | tool.name])] AS tools
+ORDER BY t.name, total_time ASC, size(acts) ASC
+WITH t, collect({acts:acts, total:total_time, tools:tools})[0] AS best
+RETURN t.name AS part,
+       size(best.acts) AS steps,
+       best.total AS total_time_min,
+       [a IN best.acts | a.name] AS path,
+       best.tools AS tools_in_order,
+       reduce(sw=0, i IN range(1, size(best.tools)-1) |
+              sw + CASE WHEN best.tools[i] <> best.tools[i-1]
+                         AND best.tools[i] IS NOT NULL AND best.tools[i-1] IS NOT NULL
+                        THEN 1 ELSE 0 END) AS tool_switches
+ORDER BY part;
+
+// Minimal-time route per part (Start→…→remover). Export or screenshot.
+MATCH (t:Component|Connector)<-[:REMOVES]-(rem:Action)
+MATCH (s:Start)
+MATCH p=(s)-[:NEXT_STEP*0..100]->(rem)
+WITH t, p, [n IN nodes(p) WHERE n:Action] AS acts
+WITH t, acts,
+     reduce(ttl=0, a IN acts | ttl + coalesce(a.time,1)) AS total_time
+ORDER BY t.name, total_time ASC, size(acts) ASC
+WITH t, collect({acts:acts, total:total_time})[0] AS best
+RETURN t.name AS part,
+       size(best.acts) AS steps,
+       best.total AS total_time_min,
+       [a IN best.acts | a.name] AS path
+ORDER BY part;
+
+node.Action     { caption: 'name'; size: 26px; color: #b4dbff; }
+node.Component  { caption: 'name'; size: 32px; color: #d3dbe7; }
+node.Connector  { caption: 'name'; size: 32px; color: #ffd78e; }
+node.Tool       { caption: 'name'; size: 22px; color: #e3d0ff; }
+node.Start      { caption: 'name'; size: 25px; color: #a8beff; }
+node.End        { caption: 'name'; size: 25px; color: #c4c871; }
+
+relationship.NEXT_STEP     { caption: 'weight'; color: #5aa1ff; }
+relationship.REMOVES       { color: #ffa733; dashed: true; }
+relationship.REQUIRES_TOOL { color: #7a58ff; arrow: none; };
+
+node.Action     { caption: 'name'; size: 26px; color: #b4dbff; }
+node.Component  { caption: 'name'; size: 32px; color: #d3dbe7; }
+node.Connector  { caption: 'name'; size: 32px; color: #ffd78e; }
+node.Tool       { caption: 'name'; size: 22px; color: #e3d0ff; }
+node.Start      { caption: 'name'; size: 25px; color: #a8beff; }
+node.End        { caption: 'name'; size: 25px; color: #c4c871; }
+
+relationship.NEXT_STEP     { caption: 'weight'; color: #5aa1ff; }
+relationship.REMOVES       { color: #ffa733; dashed: true; }
+relationship.REQUIRES_TOOL { color: #7a58ff; arrow: none; };
+
+node.Action     { caption: 'name'; size: 26px; color: #b4dbff; }
+node.Component  { caption: 'name'; size: 32px; color: #d3dbe7; }
+node.Connector  { caption: 'name'; size: 32px; color: #ffd78e; }
+node.Tool       { caption: 'name'; size: 22px; color: #e3d0ff; }
+node.Start      { caption: 'name'; size: 25px; color: #a8beff; }
+node.End        { caption: 'name'; size: 25px; color: #c4c871; }
+
+relationship.NEXT_STEP     { caption: 'weight'; color: #5aa1ff; }
+relationship.REMOVES       { color: #ffa733; dashed: true; }
+relationship.REQUIRES_TOOL { color: #7a58ff; arrow: none; };
+
+// Which DB am I on?
+SHOW DATABASES;
+
+// Do I have data at all?
+MATCH (n) RETURN count(n);
+
+// Sanity: list label counts
+MATCH (n) RETURN labels(n) AS labels, count(*) AS cnt
+UNION ALL
+MATCH ()-[r]->() RETURN [type(r)] AS labels, count(*) AS cnt;
+
+// Labels (table)
+CALL db.labels() YIELD label
+RETURN label
+ORDER BY label;
+
+// Relationship types (table)
+CALL db.relationshipTypes() YIELD relationshipType
+RETURN relationshipType
+ORDER BY relationshipType;
+
+// Labels
+CALL db.labels();
+
+// Relationship types
+CALL db.relationshipTypes();
+
+// UNION of minimal-time Start→…→remover chains for ALL parts (+ tool edges)
+MATCH (t:Component|Connector)<-[:REMOVES]-(rem:Action)
+MATCH (s:Start)
+MATCH p = (s)-[:NEXT_STEP*0..100]->(rem)
+
+// Build the list of action nodes along this path
+WITH t, p, [n IN nodes(p) WHERE n:Action] AS acts
+
+// Sum action times (default 1 min if 'time' is missing)
+WITH t, p, acts,
+     reduce(ttl = 0, a IN acts | ttl + coalesce(a.time, 1)) AS total_time
+
+// For each part pick the path with the lowest time, then fewest steps
+ORDER BY t.name, total_time ASC, size(acts) ASC
+WITH t, collect({p: p, acts: acts, total: total_time})[0] AS best
+
+// Unwind the chosen path to draw optional tool edges
+WITH t, best.p AS bestPath
+UNWIND nodes(bestPath) AS a
+OPTIONAL MATCH rtool = (a)-[:REQUIRES_TOOL]->(:Tool)
+RETURN DISTINCT bestPath, rtool, t;
+
+// UNION of minimal-time Start→…→remover chains for ALL parts (+ tool edges)
+MATCH (t:Component|Connector)<-[:REMOVES]-(rem:Action)
+MATCH (s:Start)
+MATCH p=(s)-[:NEXT_STEP*0..100]->(rem)
+WITH t, p, [n IN nodes(p) WHERE n:Action] AS acts,
+     reduce(ttl=0, a IN acts | ttl + coalesce(a.time,1)) AS total_time
+ORDER BY t.name, total_time ASC, size(acts) ASC
+WITH t, collect(p)[0] AS bestPath
+UNWIND nodes(bestPath) AS a
+OPTIONAL MATCH rtool=(a)-[:REQUIRES_TOOL]->(:Tool)
+RETURN DISTINCT bestPath, rtool, t;
+
+// UNION of minimal-time Start→…→remover chains for ALL parts (+ tool edges)
+MATCH (t:Component|Connector)<-[:REMOVES]-(rem:Action)
+MATCH (s:Start)
+MATCH p=(s)-[:NEXT_STEP*0..100]->(rem)
+WITH t, p, [n IN nodes(p) WHERE n:Action] AS acts,
+     reduce(ttl=0, a IN acts | ttl + coalesce(a.time,1)) AS total_time
+ORDER BY t.name, total_time ASC, size(acts) ASC
+WITH t, collect(p)[0] AS bestPath
+UNWIND nodes(bestPath) AS a
+OPTIONAL MATCH rtool=(a)-[:REQUIRES_TOOL]->(:Tool)
+RETURN DISTINCT bestPath, rtool, t;
+
+LOAD CSV WITH HEADERS FROM 'file:///part_name_mapping.csv' AS row
+MATCH (p:Component|Connector {name: row.old_name})
+SET p.name = row.new_name
+SET p.display = p.name + '  [' + coalesce(p.id,'') + ']';
+
+old_name,new_name
+Connector 24,Battery + connector
+Connector 30,Battery − connector;
+
+// Example fixes — edit to your exact text
+MATCH (p:Connector {name:'Connector 24'})
+SET p.name = 'Battery + connector';
+
+MATCH (p:Connector {name:'Connector 30'})
+SET p.name = 'Battery − connector';
+
+// Set a display label you like once, keep name as-is
+MATCH (p:Component|Connector)
+SET p.display = coalesce(p.name,'(unnamed)') + '  [' + coalesce(p.id, '') + ']';
+
+MATCH (n) RETURN labels(n) AS labels, count(*) AS cnt
+UNION ALL
+MATCH ()-[r]->() RETURN [type(r)] AS labels, count(*) AS cnt;
+
+MATCH (a:Action)
+OPTIONAL MATCH (a)-[:REQUIRES_TOOL]->(tool:Tool)
+RETURN a.name AS action, a.time AS time_min, a.op AS op,
+       collect(DISTINCT tool.name) AS tools
+ORDER BY action;
+
+// Best route per part including tools and tool-switch count
+MATCH (t:Component|Connector)<-[:REMOVES]-(rem:Action)
+MATCH (s:Start)
+MATCH p=(s)-[:NEXT_STEP*0..100]->(rem)
+WITH t, p, [n IN nodes(p) WHERE n:Action] AS acts
+WITH t, acts,
+     reduce(ttl=0, a IN acts | ttl + coalesce(a.time,1)) AS total_time,
+     [a IN acts | head([(a)-[:REQUIRES_TOOL]->(tool) | tool.name])] AS tools
+ORDER BY t.name, total_time ASC, size(acts) ASC
+WITH t, collect({acts:acts, total:total_time, tools:tools})[0] AS best
+RETURN t.name AS part,
+       size(best.acts) AS steps,
+       best.total AS total_time_min,
+       [a IN best.acts | a.name] AS path,
+       best.tools AS tools_in_order,
+       reduce(sw=0, i IN range(1, size(best.tools)-1) |
+              sw + CASE WHEN best.tools[i] <> best.tools[i-1]
+                         AND best.tools[i] IS NOT NULL AND best.tools[i-1] IS NOT NULL
+                        THEN 1 ELSE 0 END) AS tool_switches
+ORDER BY part;
+
+:param part => 'PCB';
+MATCH (t:Component|Connector {name:$part})<-[:REMOVES]-(rem:Action)
+MATCH p=(root:Action)-[:NEXT_STEP*0..]->(rem)
+WHERE NOT (:Action)-[:NEXT_STEP]->(root)
+WITH t, rem, p ORDER BY length(p) DESC
+WITH t, head(collect(p)) AS p
+UNWIND nodes(p) AS a
+OPTIONAL MATCH (a)-[:REQUIRES_TOOL]->(tool:Tool)
+RETURN t.name AS part,
+       a.name AS action,
+       coalesce(a.time,1) AS time_min,
+       collect(DISTINCT tool.name) AS tools
+ORDER BY time_min, action;
+
+// Cheapest route per part from Start -> removing Action
+MATCH (t:Component|Connector)<-[:REMOVES]-(rem:Action)
+MATCH (s:Start)
+MATCH p=(s)-[:NEXT_STEP*0..100]->(rem)    // set a sane upper bound if you like
+WITH t, p, [n IN nodes(p) WHERE n:Action] AS acts
+WITH t, acts,
+     reduce(ttl = 0, a IN acts | ttl + coalesce(a.time, 1)) AS total_time
+ORDER BY t.name, total_time ASC, size(acts) ASC
+WITH t, collect({acts:acts, total:total_time})[0] AS best
+RETURN t.name AS part,
+       size(best.acts) AS steps,
+       best.total AS total_time_min,
+       [a IN best.acts | a.name] AS path
+ORDER BY part;
+
+MATCH p=()-[:REMOVES]->() RETURN p LIMIT 25;
+
+MATCH p=()-[:REMOVES]->() RETURN p LIMIT 25;
+
+// Export this result as CSV
+MATCH (t:Component|Connector)<-[:REMOVES]-(rem:Action)
+MATCH p=(root:Action)-[:NEXT_STEP*0..]->(rem)
+WHERE NOT (:Action)-[:NEXT_STEP]->(root)
+WITH t, rem, p
+ORDER BY length(p) DESC
+WITH t, head(collect(p)) AS p
+WITH t, [n IN nodes(p) WHERE n:Action] AS acts
+RETURN t.name AS part,
+       size(acts) AS steps,
+       reduce(ttl=0, a IN acts | ttl + coalesce(a.time,1)) AS total_time_min,
+       [a IN acts | a.name] AS path
+ORDER BY part;
+
+// Export this result as CSV
+MATCH (t:Component|Connector)<-[:REMOVES]-(rem:Action)
+MATCH p=(root:Action)-[:NEXT_STEP*0..]->(rem)
+WHERE NOT (:Action)-[:NEXT_STEP]->(root)
+WITH t, rem, p
+ORDER BY length(p) DESC
+WITH t, head(collect(p)) AS p
+WITH t, [n IN nodes(p) WHERE n:Action] AS acts
+RETURN t.name AS part,
+       size(acts) AS steps,
+       reduce(ttl=0, a IN acts | ttl + coalesce(a.time,1)) AS total_time_min,
+       [a IN acts | a.name] AS path
+ORDER BY part;
+
+MATCH (n:Component) RETURN n LIMIT 25;
+
+MATCH p=()-[:REMOVES]->() RETURN p LIMIT 25;
+
+MATCH p=()-[:REMOVES]->() RETURN p LIMIT 25;
+
+MATCH (n:Action) RETURN n LIMIT 25;
+
+MATCH (n:Component) RETURN n LIMIT 25;
+
+MATCH (n:Action) RETURN n LIMIT 25;
+
+MATCH (n:Component) RETURN n LIMIT 25;
+
+MATCH (n:Connector) RETURN n LIMIT 25;
+
+MATCH (n:Connector) RETURN n LIMIT 25;
+
+:param part => 'Top Housing';  // change as needed
+
+MATCH (t:Component|Connector {name:$part})<-[:REMOVES]-(rem:Action)
+MATCH p=(root:Action)-[:NEXT_STEP*0..]->(rem)
+WHERE NOT (:Action)-[:NEXT_STEP]->(root)
+WITH t, rem, p ORDER BY length(p) DESC
+WITH t, head(collect(p)) AS p
+UNWIND nodes(p) AS a
+OPTIONAL MATCH (a)-[:REQUIRES_TOOL]->(tool:Tool)
+RETURN t.name AS part,
+       a.name AS action,
+       coalesce(a.time,1) AS time_min,
+       collect(DISTINCT tool.name) AS tools
+ORDER BY time_min, action;
+
+:param part => 'Battery clip plus';
+
+MATCH (t:Component|Connector {name:$part})<-[:REMOVES]-(rem:Action)
+OPTIONAL MATCH prev = (a:Action)-[:NEXT_STEP]->(rem)
+RETURN t, rem, prev
+LIMIT 20;
+
+// longest chain into the remover for each part
+MATCH (t:Component|Connector)<-[:REMOVES]-(rem:Action)
+MATCH p=(root:Action)-[:NEXT_STEP*0..]->(rem)
+WHERE NOT (:Action)-[:NEXT_STEP]->(root)
+WITH t, rem, p
+ORDER BY length(p) DESC
+WITH t, head(collect(p)) AS p
+
+// add tool edges for actions that appear in any chain
+UNWIND nodes(p) AS a
+OPTIONAL MATCH rtool = (a)-[:REQUIRES_TOOL]->(:Tool)
+RETURN DISTINCT p, rtool, t;
+
+:param part => 'PCB';     // ← change to any Component/Connector name
+
+// find the longest valid chain into the removing action (includes prereqs)
+MATCH (t:Component|Connector {name:$part})<-[:REMOVES]-(rem:Action)
+MATCH p=(root:Action)-[:NEXT_STEP*0..]->(rem)
+WHERE NOT (:Action)-[:NEXT_STEP]->(root)
+WITH t, rem, p
+ORDER BY length(p) DESC
+WITH t, head(collect(p)) AS p
+
+// also draw the tool edges from each action in the chain
+UNWIND nodes(p) AS a
+OPTIONAL MATCH rtool = (a)-[:REQUIRES_TOOL]->(:Tool)
+RETURN p, rtool, t;
+
+// build per-part longest chain to the remover (so prerequisites are included)
+MATCH (t:Component|Connector)<-[:REMOVES]-(rem:Action)
+MATCH p=(root:Action)-[:NEXT_STEP*0..]->(rem)
+WHERE NOT (:Action)-[:NEXT_STEP]->(root)
+WITH t, rem, p
+ORDER BY length(p) DESC
+WITH t, rem, head(collect(p)) AS longest
+WITH t, [n IN nodes(longest) WHERE n:Action] AS acts
+RETURN t.name AS part,
+       size(acts) AS steps,
+       reduce(ttl=0, a IN acts | ttl + coalesce(a.time,1)) AS total_time_min,
+       [a IN acts | a.name] AS path
+ORDER BY part;
+
+:param part => 'PCB';   // change to any part
+
+MATCH (t:Component|Connector {name:$part})<-[:REMOVES]-(rem:Action)
+MATCH p=(root:Action)-[:NEXT_STEP*0..]->(rem)
+WHERE NOT (:Action)-[:NEXT_STEP]->(root)   // only true roots
+WITH t, rem, p
+ORDER BY length(p) DESC                     // take the longest chain
+WITH t, rem, head(collect(p)) AS longest
+
+UNWIND nodes(longest) AS a
+WITH t, a
+OPTIONAL MATCH (a)-[:REQUIRES_TOOL]->(tool:Tool)
+RETURN t.name AS part,
+       a.name AS action,
+       coalesce(a.time,1) AS time_min,
+       collect(DISTINCT tool.name) AS tools
+ORDER BY part, time_min, action;
+
+// find the "Top Housing" remover action (the last action in its chain)
+MATCH (th:Component {name:'Top Housing'})<-[:REMOVES]-(thRem:Action)
+
+// for every other part, find the first action in its chain
+MATCH (p:Component|Connector)<-[:REMOVES]-(rem:Action)
+WHERE p.name <> 'Top Housing'
+OPTIONAL MATCH path = (first:Action)-[:NEXT_STEP*0..]->(rem)
+WHERE NOT (:Action)-[:NEXT_STEP]->(first)
+// if there is no chain, first == rem
+WITH thRem, p, coalesce(first, rem) AS first
+MERGE (thRem)-[r:NEXT_STEP]->(first)
+ON CREATE SET r.weight = coalesce(thRem.time,1);
+
+// --- tools used in steps
+UNWIND ['PH00','Spudger','Tweezers','Heat'] AS tool
+MERGE (:Tool {name: tool});
+
+// --- define per-part step lists (edit names to match your DB)
+WITH [
+  {part:'Slider', steps:[
+      {name:'Warm slider adhesive',  tool:'Heat',     time:1},
+      {name:'Peel slider',           tool:'Spudger',  time:1}
+  ]},
+  {part:'Top Housing', steps:[
+      {name:'Remove bottom screws',  tool:'PH00',     time:2},
+      {name:'Release shell clips',   tool:'Spudger',  time:2},
+      {name:'Disconnect top ribbon', tool:'Spudger',  time:1},
+      {name:'Lift top housing',      tool:null,       time:0}
+  ]},
+  {part:'Battery clip plus', steps:[
+      {name:'Release battery + clip', tool:'Tweezers', time:1}
+  ]},
+  {part:'Battery clip minus', steps:[
+      {name:'Release battery - clip', tool:'Tweezers', time:1}
+  ]},
+  {part:'Mousewheel-rubber tire', steps:[
+      {name:'Roll off wheel tire', tool:null, time:1}
+  ]},
+  {part:'Mousewheel-axle', steps:[
+      {name:'Remove axle retainer', tool:'Tweezers', time:1},
+      {name:'Slide axle out',       tool:'Tweezers', time:1}
+  ]},
+  {part:'PCB', steps:[
+      {name:'Remove PCB screws',       tool:'PH00',    time:2},
+      {name:'Unplug board connectors', tool:'Spudger', time:1},
+      {name:'Lift PCB',                tool:'Spudger', time:1}
+  ]},
+  {part:'Mouse buttons', steps:[
+      {name:'Flex button posts', tool:'Spudger',  time:1},
+      {name:'Lift button caps',  tool:'Tweezers', time:1}
+  ]},
+  {part:'Connector 30', steps:[
+      {name:'Release battery + connector latch', tool:'Spudger', time:1}
+  ]}
+] AS specs
+
+UNWIND specs AS spec
+MATCH (target)
+WHERE (target:Component OR target:Connector) AND target.name = spec.part
+
+// 1) upsert actions & tools
+WITH spec, target, spec.steps AS steps
+UNWIND range(0, size(steps)-1) AS i
+WITH spec, target, steps, i, steps[i] AS s
+MERGE (a:Action {name:s.name})
+ON CREATE SET a.op = 'remove', a.time = coalesce(s.time,1)
+SET a.time = coalesce(s.time, a.time)
+FOREACH (_ IN CASE WHEN s.tool IS NULL THEN [] ELSE [1] END |
+  MERGE (t:Tool {name:s.tool})
+  MERGE (a)-[:REQUIRES_TOOL]->(t)
+)
+
+// 2) chain NEXT_STEP for this part's steps
+WITH spec, target, steps
+UNWIND range(0, size(steps)-1) AS j
+MATCH (aj:Action {name: steps[j].name})
+WITH spec, target, j, aj
+ORDER BY j
+WITH spec, target, collect(aj) AS acts
+UNWIND range(0, size(acts)-2) AS k
+WITH spec, target, acts, acts[k] AS a1, acts[k+1] AS a2
+MERGE (a1)-[r:NEXT_STEP]->(a2)
+ON CREATE SET r.weight = coalesce(a1.time,1)
+SET r.weight = coalesce(a1.time, r.weight)
+
+// 3) connect last action to the part (REMOVES)
+WITH spec, target, acts
+WITH spec, target, acts[size(acts)-1] AS lastAct
+MERGE (lastAct)-[:REMOVES]->(target);
+
+// Example: remove a wrong REMOVES edge
+MATCH (a:Action {name:'Unscrew PCB'})-[r:REMOVES]->(p:Component {name:'Battery clip plus'})
+DELETE r;
+
+MATCH (t:Component|Connector)<-[:REMOVES]-(rem:Action)
+OPTIONAL MATCH p = (a0:Action)-[:NEXT_STEP*0..]->(rem)
+WITH t, rem, p ORDER BY length(p) ASC
+WITH t, rem, head(collect(p)) AS shortest
+WITH t, rem, [n IN nodes(shortest) WHERE n:Action] AS acts
+RETURN t.name AS part,
+       rem.name AS removing_action,
+       size(acts) AS steps,
+       reduce(ttl=0, a IN acts | ttl + coalesce(a.time,1)) AS total_time_min,
+       [a IN acts | a.name] AS path
+ORDER BY part;
+
+:param part => 'Battery clip plus';  // change to any part name
+
+MATCH (t)
+WHERE (t:Component OR t:Connector) AND t.name = $part
+MATCH (rem:Action)-[:REMOVES]->(t)
+OPTIONAL MATCH p = (a0:Action)-[:NEXT_STEP*0..]->(rem)
+WITH t, rem, p
+ORDER BY length(p) ASC
+WITH t, rem, head(collect(p)) AS shortest
+UNWIND nodes(shortest) AS a
+WITH t, a
+OPTIONAL MATCH (a)-[:REQUIRES_TOOL]->(tool:Tool)
+RETURN t.name AS part, a.name AS action, coalesce(a.time,1) AS time_min,
+       collect(DISTINCT tool.name) AS tools
+ORDER BY time_min, action;
+
+MATCH (t:Component|Connector)<-[:REMOVES]-(rem:Action)
+OPTIONAL MATCH p = (a0:Action)-[:NEXT_STEP*0..]->(rem)
+WITH t, rem, p ORDER BY length(p) ASC
+WITH t, rem, head(collect(p)) AS shortest
+WITH t, rem, [n IN nodes(shortest) WHERE n:Action] AS acts
+RETURN t.name AS part,
+       rem.name AS removing_action,
+       size(acts) AS steps,
+       reduce(ttl=0, a IN acts | ttl + coalesce(a.time,1)) AS total_time_min,
+       [a IN acts | a.name] AS path
+ORDER BY part;
+
+// One row per step on the shortest chain ending in the part's remover
+MATCH (t:Component|Connector)<-[:REMOVES]-(rem:Action)
+OPTIONAL MATCH p = (a0:Action)-[:NEXT_STEP*0..]->(rem)
+WITH t, rem, p
+ORDER BY length(p) ASC
+WITH t, rem, head(collect(p)) AS shortest
+WITH t, rem, shortest, nodes(shortest) AS ns
+UNWIND range(0, size(ns)-1) AS i
+WITH t, rem, i, ns[i] AS n
+OPTIONAL MATCH (n)-[:REQUIRES_TOOL]->(tool:Tool)
+RETURN t.name AS part,
+       i       AS step_no,
+       n.name  AS action,
+       coalesce(n.time,1) AS time_min,
+       collect(DISTINCT tool.name) AS tools
+ORDER BY part, step_no;
+
+:param part => 'PCB';   // <— change to any Component / Connector name
+
+MATCH (target)
+WHERE (target:Component OR target:Connector) AND target.name = $part
+MATCH (rem:Action)-[:REMOVES]->(target)
+
+// pick the shortest action chain that ends in the remover
+OPTIONAL MATCH p = (a0:Action)-[:NEXT_STEP*0..]->(rem)
+WITH target, rem, p
+ORDER BY length(p) ASC
+WITH target, rem, head(collect(p)) AS shortest
+RETURN shortest AS path, target;
+
+:style
+
+:style
+:style
+node.Action   { caption: 'name';  size: 26px; color: #b4dbff; }
+node.Component{ caption: 'name';  size: 32px; color: #d3dbe7; }
+node.Connector{ caption: 'name';  size: 32px; color: #ffd78e; }
+node.Tool     { caption: 'name';  size: 22px; color: #e3d0ff; }
+
+relationship.NEXT_STEP    { caption: 'weight'; color: #5aa1ff; }
+relationship.REMOVES      { color: #ffa733;  dashed: true; }
+relationship.REQUIRES_TOOL{ color: #7a58ff;  arrow: none; }
+
+:style
+
+:style
+node.Action   { caption: 'name';  size: 26px; color: #b4dbff; }
+node.Component{ caption: 'name';  size: 32px; color: #d3dbe7; }
+node.Connector{ caption: 'name';  size: 32px; color: #ffd78e; }
+node.Tool     { caption: 'name';  size: 22px; color: #e3d0ff; }
+
+relationship.NEXT_STEP    { caption: 'weight'; color: #5aa1ff; }
+relationship.REMOVES      { color: #ffa733;  dashed: true; }
+relationship.REQUIRES_TOOL{ color: #7a58ff;  arrow: none; }
+
+:style
+node.Action   { caption: 'name';  size: 26px; color: #b4dbff; }
+node.Component{ caption: 'name';  size: 32px; color: #d3dbe7; }
+node.Connector{ caption: 'name';  size: 32px; color: #ffd78e; }
+node.Tool     { caption: 'name';  size: 22px; color: #e3d0ff; }
+
+relationship.NEXT_STEP    { caption: 'weight'; color: #5aa1ff; }
+relationship.REMOVES      { color: #ffa733;  dashed: true; }
+relationship.REQUIRES_TOOL{ color: #7a58ff;  arrow: none; }
+
+:style
+node.Action   { caption: 'name';  size: 26px; color: #b4dbff; }
+node.Component{ caption: 'name';  size: 32px; color: #d3dbe7; }
+node.Connector{ caption: 'name';  size: 32px; color: #ffd78e; }
+node.Tool     { caption: 'name';  size: 22px; color: #e3d0ff; }
+
+relationship.NEXT_STEP    { caption: 'weight'; color: #5aa1ff; }
+relationship.REMOVES      { color: #ffa733;  dashed: true; }
+relationship.REQUIRES_TOOL{ color: #7a58ff;  arrow: none; }
+
+WITH [
+  // ------------- edit names to match your nodes exactly -------------
+  {part:'Slider', steps:[
+      {name:'Warm slider adhesive',  tool:'Heat',     time:1},
+      {name:'Peel slider',           tool:'Spudger',  time:1}
+  ]},
+  {part:'Top Housing', steps:[
+      {name:'Remove bottom screws',  tool:'PH00',     time:2},
+      {name:'Release shell clips',   tool:'Spudger',  time:2},
+      {name:'Disconnect top ribbon', tool:'Spudger',  time:1},
+      {name:'Lift top housing',      tool:null,       time:0}
+  ]},
+  {part:'Battery clip plus', steps:[
+      {name:'Unplug battery + connector', tool:'Spudger', time:1},
+      {name:'Release battery + clip',     tool:'Tweezers', time:1}
+  ]},
+  {part:'Battery clip minus', steps:[
+      {name:'Unplug battery - connector', tool:'Spudger', time:1},
+      {name:'Release battery - clip',     tool:'Tweezers', time:1}
+  ]},
+  {part:'PCB', steps:[
+      {name:'Remove PCB screws',       tool:'PH00',    time:2},
+      {name:'Unplug board connectors', tool:'Spudger', time:1},
+      {name:'Lift PCB',                tool:'Spudger', time:1}
+  ]},
+  {part:'Mouse buttons', steps:[
+      {name:'Flex button posts', tool:'Spudger',  time:1},
+      {name:'Lift button caps',  tool:'Tweezers', time:1}
+  ]},
+  {part:'Mousewheel-rubber tire', steps:[
+      {name:'Roll off wheel tire', tool:null, time:1}
+  ]},
+  {part:'Mousewheel-axle', steps:[
+      {name:'Remove axle retainer', tool:'Tweezers', time:1},
+      {name:'Slide axle out',       tool:'Tweezers', time:1}
+  ]},
+  {part:'Connector 30', steps:[
+      {name:'Release battery + connector latch', tool:'Spudger', time:1}
+  ]}
+] AS specs
+
+UNWIND specs AS spec
+MATCH (target)
+WHERE (target:Component OR target:Connector) AND target.name = spec.part
+
+// 1) upsert actions & tools
+WITH spec, target, spec.steps AS steps
+UNWIND range(0, size(steps)-1) AS i
+WITH spec, target, steps, i, steps[i] AS s
+MERGE (a:Action {name:s.name})
+ON CREATE SET a.op = 'remove', a.time = coalesce(s.time,1)
+SET a.time = coalesce(s.time, a.time)
+FOREACH (_ IN CASE WHEN s.tool IS NULL THEN [] ELSE [1] END |
+  MERGE (t:Tool {name:s.tool})
+  MERGE (a)-[:REQUIRES_TOOL]->(t)
+)
+
+// 2) rebuild the ordered list of actions for this spec
+WITH spec, target, steps
+UNWIND range(0, size(steps)-1) AS j
+MATCH (aj:Action {name: steps[j].name})
+WITH spec, target, steps, j, aj
+ORDER BY j
+WITH spec, target, collect(aj) AS acts
+
+// 3) chain NEXT_STEP in order (weight = time of source action)
+UNWIND range(0, size(acts)-2) AS k
+WITH spec, target, acts, acts[k] AS a1, acts[k+1] AS a2
+MERGE (a1)-[r:NEXT_STEP]->(a2)
+ON CREATE SET r.weight = coalesce(a1.time,1)
+SET r.weight = coalesce(a1.time, r.weight)
+
+// 4) connect last action -> part (REMOVES)
+WITH spec, target, acts
+WITH spec, target, acts[size(acts)-1] AS lastAct
+MERGE (lastAct)-[:REMOVES]->(target);
+
+UNWIND ['PH00','Spudger','Tweezers','Heat','IPA'] AS tool
+MERGE (:Tool {name: tool});
+
+MATCH (prev:Action {name:'<previous step>'}),
+      (next:Action {name:'<removing action>'})
+MERGE (prev)-[:NEXT_STEP {weight:1}]->(next);
+
+MATCH (a:Action {name:'<Removing action name>'}),
+      (p:Component|Connector {id:'<partId>'})
+MERGE (a)-[:REMOVES]->(p);
+
+// GRAPH: union of cheapest routes (Start -> removing Action) for EACH part
+// (Components AND Connectors). Switch to Graph view after running.
+MATCH (target:Component|Connector)
+
+CALL {
+  WITH target
+  MATCH (s:Start {name:'Start'}), (remAct:Action)-[:REMOVES]->(target)
+
+  CALL gds.shortestPath.dijkstra.stream('process', {
+    sourceNode: s,
+    targetNode: remAct,
+    relationshipWeightProperty: 'weight'
+  }) YIELD nodeIds, totalCost
+  ORDER BY totalCost ASC
+  LIMIT 1
+
+  // Turn the node list into consecutive NEXT_STEP edges Neo4j can draw
+  WITH target, remAct, totalCost, gds.util.asNodes(nodeIds) AS ns
+  WITH target, remAct, totalCost, ns, range(0, size(ns)-2) AS idx
+  UNWIND idx AS i
+  WITH target, remAct, totalCost, ns[i]   AS n1, ns[i+1] AS n2
+  MATCH p = (n1)-[:NEXT_STEP]->(n2)
+  OPTIONAL MATCH rEdge = (remAct)-[:REMOVES]->(target)
+  OPTIONAL MATCH tEdge = (remAct)-[:REQUIRES_TOOL]->(:Tool)
+  RETURN p, rEdge, tEdge, target.id AS part_id, totalCost
+}
+
+RETURN p, rEdge, tEdge, part_id, totalCost;
+
+// GRAPH: Union of cheapest routes (Start -> removing Action) for EACH part
+MATCH (target:Component|Connector)
+
+CALL {
+  WITH target
+  MATCH (s:Start {name:'Start'}), (remAct:Action)-[:REMOVES]->(target)
+  CALL gds.shortestPath.dijkstra.stream('process', {
+    sourceNode: s, targetNode: remAct, relationshipWeightProperty:'weight'
+  }) YIELD nodeIds, totalCost
+  ORDER BY totalCost ASC
+  LIMIT 1
+
+  WITH target, remAct, totalCost, gds.util.asNodes(nodeIds) AS ns
+  WITH target, remAct, totalCost, ns, range(0,size(ns)-2) AS idx
+  UNWIND idx AS i
+  MATCH p=(ns[i])-[:NEXT_STEP]->(ns[i+1])
+  OPTIONAL MATCH rEdge=(remAct)-[:REMOVES]->(target)
+  OPTIONAL MATCH tEdge=(remAct)-[:REQUIRES_TOOL]->(:Tool)
+  RETURN p, rEdge, tEdge, target.id AS part_id, totalCost
+}
+
+RETURN p, rEdge, tEdge, part_id, totalCost;
+
+// No REMOVES action at all
+MATCH (p:Component|Connector)
+WHERE NOT EXISTS { MATCH (:Action)-[:REMOVES]->(p) }
+RETURN p.id, p.name ORDER BY p.id;
+
+// Has a remover but not reachable from Start
+MATCH (p:Component|Connector)<-[:REMOVES]-(a:Action)
+WHERE NOT EXISTS { MATCH (:Start {name:'Start'})-[:NEXT_STEP*]->(a) }
+RETURN p.id, p.name, a.name AS removing_action
+ORDER BY p.id;
+
+// For every part, do we have a remover and is it reachable from Start?
+MATCH (p:Component|Connector)
+OPTIONAL MATCH (a:Action)-[:REMOVES]->(p)
+WITH p, collect(DISTINCT a) AS removers
+MATCH (s:Start {name:'Start'})
+WITH p, removers,
+     size(removers) AS removerCount,
+     [x IN removers WHERE EXISTS { MATCH (s)-[:NEXT_STEP*]->(x) }] AS reachable
+
+RETURN p.id AS part_id, p.name AS part,
+       removerCount,
+       size(reachable) AS reachableCount,
+       CASE
+         WHEN removerCount = 0 THEN 'NO_REMOVES'
+         WHEN size(reachable) = 0 THEN 'NOT_REACHABLE'
+         ELSE 'OK'
+       END AS status
+ORDER BY status DESC, part_id;
+
+// What parts exist at all?
+MATCH (p:Component|Connector)
+RETURN labels(p)[0] AS label, p.id AS id, p.name AS name
+ORDER BY label, id;
+
+// One row per step along the cheapest route for each Component
+MATCH (target:Component)
+
+CALL {
+  WITH target
+  MATCH (s:Start {name:'Start'}), (remAct:Action)-[:REMOVES]->(target)
+  CALL gds.shortestPath.dijkstra.stream('process', {
+    sourceNode: s, targetNode: remAct, relationshipWeightProperty: 'weight'
+  }) YIELD nodeIds, totalCost
+  ORDER BY totalCost ASC
+  LIMIT 1
+
+  WITH target, totalCost, gds.util.asNodes(nodeIds) AS ns
+  UNWIND range(0, size(ns)-1) AS i
+  WITH target, totalCost, i, ns[i] AS n,
+       CASE WHEN i < size(ns)-1 THEN ns[i+1] END AS n_next
+  OPTIONAL MATCH (n)-[r:NEXT_STEP]->(n_next)
+  OPTIONAL MATCH (n:Action)-[:REQUIRES_TOOL]->(t:Tool)
+  RETURN target.id AS part_id,
+         coalesce(target.name, labels(target)[0]) AS part,
+         i AS step_no,
+         coalesce(n.display, n.name, labels(n)[0]) AS step,
+         n.time AS time_min,
+         t.name AS tool,
+         r.weight AS edge_weight,
+         totalCost AS path_weight
+}
+
+RETURN *
+ORDER BY part_id, step_no;
+
+// Union of cheapest routes: Start -> removing Action for EACH Component
+MATCH (target:Component)
+
+CALL {
+  WITH target
+  MATCH (s:Start {name:'Start'}), (remAct:Action)-[:REMOVES]->(target)
+  CALL gds.shortestPath.dijkstra.stream('process', {
+    sourceNode: s,
+    targetNode: remAct,
+    relationshipWeightProperty: 'weight'
+  }) YIELD nodeIds, totalCost
+  // keep only the cheapest route to a remover (if multiple)
+  WITH target, remAct, nodeIds, totalCost
+  ORDER BY totalCost ASC
+  LIMIT 1
+
+  // turn the node list into real NEXT_STEP edges so Browser draws arrows
+  WITH target, remAct, totalCost, gds.util.asNodes(nodeIds) AS ns
+  WITH target, remAct, totalCost, ns, range(0, size(ns)-2) AS idx
+  UNWIND idx AS i
+  WITH target, remAct, totalCost, ns[i] AS n1, ns[i+1] AS n2
+  MATCH p = (n1)-[:NEXT_STEP]->(n2)
+  OPTIONAL MATCH rEdge = (remAct)-[:REMOVES]->(target)
+  OPTIONAL MATCH tEdge = (remAct)-[:REQUIRES_TOOL]->(:Tool)
+  RETURN p, rEdge, tEdge, target.id AS part_id, totalCost
+}
+
+RETURN p, rEdge, tEdge, part_id, totalCost;
+
+MATCH (a:Action)
+OPTIONAL MATCH (a)-[:REQUIRES_TOOL]->(t:Tool)
+WITH a,
+     coalesce(a.name, 'Action ' + toString(id(a))) AS nm,
+     toInteger(coalesce(a.time,1)) AS tm,
+     coalesce(t.name,'None') AS tool
+SET a.display = nm + ' | t=' + toString(tm) + 'm | tool=' + tool;
+
+// Coverage report for all parts (Component + Connector)
+MATCH (p:Component|Connector)
+OPTIONAL MATCH (a:Action)-[:REMOVES]->(p)
+WITH p, collect(DISTINCT a) AS allRemovers
+
+// Reachability from Start
+MATCH (s:Start {name:'Start'})
+WITH p, s, allRemovers,
+     size(allRemovers) AS removerCount,
+     [x IN allRemovers WHERE EXISTS { MATCH (s)-[:NEXT_STEP*]->(x) }] AS reachableRemovers
+
+// For parts that have at least one reachable remover, compute CHEAPEST path
+CALL {
+  WITH p, s, reachableRemovers
+  WHERE size(reachableRemovers) > 0
+  UNWIND reachableRemovers AS rem
+  CALL gds.shortestPath.dijkstra.stream('process', {
+    sourceNode: s,
+    targetNode: rem,
+    relationshipWeightProperty: 'weight'
+  }) YIELD nodeIds, totalCost
+  WITH totalCost, [n IN gds.util.asNodes(nodeIds) | coalesce(n.display, n.name, labels(n)[0])] AS path
+  ORDER BY totalCost ASC
+  LIMIT 1
+  RETURN totalCost AS cheapestWeight, path
+}
+WITH p, removerCount, reachableRemovers, cheapestWeight, path
+RETURN labels(p)[0] AS label,
+       p.id         AS id,
+       p.name       AS name,
+       (removerCount > 0)                AS has_removes,
+       (size(reachableRemovers) > 0)     AS has_reachable_remover,
+       CASE
+         WHEN removerCount = 0 THEN 'NO_REMOVES'
+         WHEN size(reachableRemovers) = 0 THEN 'NOT_REACHABLE'
+         WHEN cheapestWeight IS NULL THEN 'NO_PATH'
+         ELSE 'OK'
+       END AS status,
+       cheapestWeight AS path_weight,
+       path
+ORDER BY status DESC, label, id;
+
+MATCH (target:Component|Connector)
+
+CALL {
+  WITH target
+  MATCH (s:Start {name:'Start'}), (remAct:Action)-[:REMOVES]->(target)
+  CALL gds.shortestPath.dijkstra.stream('process', {
+    sourceNode: s, targetNode: remAct, relationshipWeightProperty:'weight'
+  }) YIELD nodeIds, totalCost
+  ORDER BY totalCost ASC
+  LIMIT 1
+  WITH target, remAct, totalCost, gds.util.asNodes(nodeIds) AS ns
+  WITH target, remAct, totalCost, ns, range(0,size(ns)-2) AS idx
+  UNWIND idx AS i
+  MATCH p=(ns[i])-[:NEXT_STEP]->(ns[i+1])
+  OPTIONAL MATCH r=(remAct)-[:REMOVES]->(target)
+  OPTIONAL MATCH t=(remAct)-[:REQUIRES_TOOL]->(:Tool)
+  RETURN p, r, t, target.id AS part_id, totalCost
+}
+RETURN p, r, t, part_id, totalCost;
+
+MATCH (p:Component|Connector)<-[:REMOVES]-(a:Action)
+MATCH (s:Start {name:'Start'})
+WHERE NOT EXISTS { MATCH (s)-[:NEXT_STEP*]->(a) }
+RETURN labels(p)[0] AS label, p.id AS id, p.name AS name, a.name AS removed_by
+ORDER BY label, id;
+
+// All parts + who removes them + whether that remover is reachable from Start
+MATCH (p:Component|Connector)
+OPTIONAL MATCH (a:Action)-[:REMOVES]->(p)
+WITH p, collect(a) AS acts
+OPTIONAL MATCH (s:Start {name:'Start'})
+WITH p, acts,
+     size(acts) AS removerCount,
+     [x IN acts WHERE EXISTS { MATCH (s)-[:NEXT_STEP*]->(x) }] AS reachableActs
+RETURN labels(p)[0]                 AS label,
+       p.id                         AS id,
+       p.name                       AS name,
+       removerCount,
+       [x IN acts | x.name]         AS removing_actions,
+       size(reachableActs)          AS reachable_count,
+       [x IN reachableActs | x.name] AS reachable_actions
+ORDER BY label, id;
+
+// Detailed, step-by-step shortest route for each component id starting with 'v'
+MATCH (target:Component)
+WHERE target.id STARTS WITH 'v'
+
+CALL {
+  WITH target
+  MATCH (s:Start {name:'Start'}), (remAct:Action)-[:REMOVES]->(target)
+  CALL gds.shortestPath.dijkstra.stream('process', {
+    sourceNode: s, targetNode: remAct, relationshipWeightProperty: 'weight'
+  }) YIELD nodeIds, totalCost
+  ORDER BY totalCost ASC
+  LIMIT 1
+
+  WITH target, totalCost, gds.util.asNodes(nodeIds) AS ns
+  UNWIND range(0, size(ns)-1) AS i
+  WITH target, totalCost, i, ns[i] AS n,
+       CASE WHEN i < size(ns)-1 THEN ns[i+1] END AS n_next
+  OPTIONAL MATCH (n)-[r:NEXT_STEP]->(n_next)
+  OPTIONAL MATCH (n:Action)-[:REQUIRES_TOOL]->(t:Tool)
+  RETURN target.id AS part_id,
+         coalesce(target.name, labels(target)[0]) AS part,
+         i AS step_no,
+         coalesce(n.display, n.name, labels(n)[0]) AS step,
+         n.time AS time_min,
+         t.name AS tool,
+         r.weight AS edge_weight,
+         totalCost AS path_weight
+}
+RETURN *
+ORDER BY part_id, step_no;
+
+// One-row summary per component id starting with 'v'
+MATCH (target:Component)
+WHERE target.id STARTS WITH 'v'
+
+CALL {
+  WITH target
+  MATCH (s:Start {name:'Start'}), (remAct:Action)-[:REMOVES]->(target)
+  CALL gds.shortestPath.dijkstra.stream('process', {
+    sourceNode: s, targetNode: remAct, relationshipWeightProperty: 'weight'
+  }) YIELD nodeIds, totalCost
+  ORDER BY totalCost ASC
+  LIMIT 1
+  RETURN remAct, nodeIds, totalCost
+}
+WITH target, remAct, nodeIds, totalCost,
+     gds.util.asNodes(nodeIds) AS ns,
+     [n IN gds.util.asNodes(nodeIds) WHERE 'Action' IN labels(n)] AS acts
+
+// tools + total action time on the path
+CALL {
+  WITH acts
+  UNWIND acts AS a
+  OPTIONAL MATCH (a)-[:REQUIRES_TOOL]->(t:Tool)
+  RETURN collect(DISTINCT t.name) AS tools,
+         reduce(ttl = 0, n IN acts | ttl + toInteger(coalesce(n.time,0))) AS total_time
+}
+RETURN target.id AS part_id,
+       coalesce(target.name, labels(target)[0]) AS part,
+       remAct.name AS removing_action,
+       size(ns)-1 AS steps,
+       total_time AS total_time_min,
+       totalCost  AS path_weight,
+       // path as a readable list (good for Excel)
+       [n IN ns | coalesce(n.name, labels(n)[0])] AS path,
+       tools
+ORDER BY part_id;
+
+// Draw the union of cheapest routes to remove every component whose id starts with 'v'
+MATCH (target:Component)
+WHERE target.id STARTS WITH 'v'
+
+CALL {
+  WITH target
+  MATCH (s:Start {name:'Start'}), (remAct:Action)-[:REMOVES]->(target)
+  CALL gds.shortestPath.dijkstra.stream('process', {
+    sourceNode: s,
+    targetNode: remAct,
+    relationshipWeightProperty: 'weight'
+  }) YIELD nodeIds, totalCost
+  // keep the cheapest removing route (in case there are several)
+  WITH target, remAct, nodeIds, totalCost
+  ORDER BY totalCost ASC
+  LIMIT 1
+
+  // build path segments
+  WITH target, remAct, totalCost, gds.util.asNodes(nodeIds) AS ns
+  WITH target, remAct, totalCost, ns, range(0, size(ns)-2) AS idx
+  UNWIND idx AS i
+  WITH target, remAct, totalCost, ns[i] AS n1, ns[i+1] AS n2
+  MATCH p=(n1)-[:NEXT_STEP]->(n2)
+  OPTIONAL MATCH rEdge=(remAct)-[:REMOVES]->(target)
+  OPTIONAL MATCH tEdge=(remAct)-[:REQUIRES_TOOL]->(tool:Tool)
+  RETURN p, rEdge, tEdge, target.id AS part_id, totalCost
+}
+RETURN p, rEdge, tEdge, part_id, totalCost;
+
+MATCH (target)
+WHERE (target:Component OR target:Connector)
+  AND (target.id = $pid OR target.name = $pid)
+
+MATCH (s:Start {name:'Start'}), (remAct:Action)-[:REMOVES]->(target)
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s,
+  targetNode: remAct,
+  relationshipWeightProperty:'weight'
+}) YIELD nodeIds, totalCost
+
+WITH target, totalCost, gds.util.asNodes(nodeIds) AS ns
+UNWIND range(0, size(ns)-1) AS i
+WITH target, totalCost, i, ns[i] AS n,
+     CASE WHEN i < size(ns)-1 THEN ns[i+1] END AS n_next
+OPTIONAL MATCH (n)-[r:NEXT_STEP]->(n_next)
+OPTIONAL MATCH (n:Action)-[:REQUIRES_TOOL]->(t:Tool)
+RETURN target.id AS part_id,
+       coalesce(target.name, labels(target)[0]) AS part,
+       i AS step_no,
+       coalesce(n.display, n.name, labels(n)[0]) AS step,
+       n.time AS time_min,
+       t.name AS tool,
+       r.weight AS edge_weight,
+       totalCost AS path_weight
+ORDER BY step_no;
+
+MATCH (target)
+WHERE (target:Component OR target:Connector)
+  AND (target.id = $pid OR target.name = $pid)
+
+MATCH (s:Start {name:'Start'}), (remAct:Action)-[:REMOVES]->(target)
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s,
+  targetNode: remAct,
+  relationshipWeightProperty: 'weight'
+}) YIELD nodeIds, totalCost
+
+// build path segments properly (ns must be created, then used)
+WITH target, remAct, totalCost, gds.util.asNodes(nodeIds) AS ns
+WITH target, remAct, totalCost, ns, range(0, size(ns)-2) AS idx
+UNWIND idx AS i
+WITH target, remAct, totalCost, ns[i] AS n1, ns[i+1] AS n2
+MATCH p = (n1)-[:NEXT_STEP]->(n2)
+OPTIONAL MATCH rEdge = (remAct)-[:REMOVES]->(target)
+OPTIONAL MATCH tEdge = (remAct)-[:REQUIRES_TOOL]->(tool:Tool)
+RETURN p, rEdge, tEdge, totalCost;
+
+:param { pid: 'v12' }    // replace with the id you picked
+
+MATCH (p:Component|Connector)
+RETURN labels(p)[0] AS label, p.id AS id, p.name AS name
+ORDER BY label, id, name;
+
+WITH target, remAct, nodeIds, totalCost
+ORDER BY totalCost ASC
+WITH target, collect({remAct: remAct, nodeIds: nodeIds, totalCost: totalCost})[0] AS best
+WITH target, best.remAct AS remAct, best.nodeIds AS nodeIds, best.totalCost AS totalCost;
+
+MATCH (target)
+WHERE (target:Component OR target:Connector)
+  AND (target.id = $pid OR target.name = $pid)
+
+MATCH (s:Start {name:'Start'}), (remAct:Action)-[:REMOVES]->(target)
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s,
+  targetNode: remAct,
+  relationshipWeightProperty: 'weight'
+}) YIELD nodeIds, totalCost
+
+// 1) define ns
+WITH target, remAct, totalCost, gds.util.asNodes(nodeIds) AS ns
+// 2) THEN compute indexes
+WITH target, remAct, totalCost, ns, range(0, size(ns)-2) AS idx
+UNWIND idx AS i
+WITH target, remAct, totalCost, ns[i] AS n1, ns[i+1] AS n2
+MATCH p = (n1)-[:NEXT_STEP]->(n2)
+OPTIONAL MATCH rEdge = (remAct)-[:REMOVES]->(target)
+OPTIONAL MATCH tEdge = (remAct)-[:REQUIRES_TOOL]->(tool:Tool)
+RETURN p, rEdge, tEdge, totalCost;
+
+:param { pid: 'v5' }
+
+MATCH (target)
+WHERE (target:Component OR target:Connector)
+  AND (target.id = $pid OR target.name = $pid)
+
+MATCH (s:Start {name:'Start'}), (remAct:Action)-[:REMOVES]->(target)
+
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s,
+  targetNode: remAct,
+  relationshipWeightProperty: 'weight'
+}) YIELD nodeIds, totalCost
+
+WITH target, remAct, totalCost, gds.util.asNodes(nodeIds) AS ns,
+     range(0, size(ns)-2) AS idx
+UNWIND idx AS i
+WITH target, remAct, totalCost, ns[i] AS n1, ns[i+1] AS n2
+MATCH p = (n1)-[:NEXT_STEP]->(n2)
+OPTIONAL MATCH rEdge = (remAct)-[:REMOVES]->(target)
+OPTIONAL MATCH tEdge = (remAct)-[:REQUIRES_TOOL]->(tool:Tool)
+RETURN p, rEdge, tEdge, totalCost;
+
+MATCH (p)
+WHERE (p:Component OR p:Connector) AND (p.id = $pid OR p.name = $pid)
+RETURN labels(p) AS labels, p.id, p.name, p.note, p.time, elementId(p) AS elementId;
+
+:param { pid: 'v5' }
+
+:param { pid: 'v5' }
+
+MATCH (p)
+WHERE (p:Component OR p:Connector) AND (p.id = $pid OR p.name = $pid)
+RETURN labels(p) AS labels, p.id, p.name, p.note, p.time, elementId(p) AS elementId;
+
+// Detailed, one row per step on the shortest path for each part
+MATCH (target)<-[:REMOVES]-(a:Action)
+MATCH (s:Start {name:'Start'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s,
+  targetNode: a,
+  relationshipWeightProperty:'weight'
+}) YIELD totalCost, nodeIds
+WITH target, a, totalCost, gds.util.asNodes(nodeIds) AS ns
+UNWIND range(0, size(ns)-1) AS i
+WITH target, a, totalCost, i, ns[i] AS n,
+     CASE WHEN i < size(ns)-1 THEN ns[i+1] END AS n_next
+OPTIONAL MATCH (n)-[r:NEXT_STEP]->(n_next)
+OPTIONAL MATCH (n:Action)-[:REQUIRES_TOOL]->(t:Tool)
+RETURN coalesce(target.name, labels(target)[0])             AS part,
+       i                                                   AS step_no,
+       coalesce(n.display, n.name, labels(n)[0])           AS step,
+       labels(n)                                           AS labels,
+       n.time                                              AS action_time,
+       t.name                                              AS requires_tool,
+       r.weight                                            AS edge_weight,
+       totalCost                                           AS path_weight_cost
+ORDER BY part, step_no;
+
+MATCH (a:Action)
+OPTIONAL MATCH (a)-[:REQUIRES_TOOL]->(t:Tool)
+WITH a,
+     coalesce(a.name, 'Action ' + toString(id(a))) AS nm,
+     toInteger(coalesce(a.time,1)) AS tm,
+     coalesce(t.name,'None') AS tool
+SET a.display = nm + ' | t=' + toString(tm) + 'm | tool=' + tool;
+
+:param { part: 'Battery clip plus' }
+
+MATCH (target)
+WHERE (target:Component OR target:Connector) AND target.name = $part
+MATCH (s:Start {name:'Start'}), (a:Action)-[:REMOVES]->(target)
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s, targetNode: a, relationshipWeightProperty: 'weight'
+}) YIELD nodeIds, totalCost
+WITH gds.util.asNodes(nodeIds) AS ns, totalCost
+UNWIND range(0, size(ns)-2) AS i
+MATCH p=(ns[i])-[:NEXT_STEP]->(ns[i+1])
+RETURN p, totalCost;
+
+MATCH (s:Start {name:'Start'}), (a:Action {name:$actionName})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s, targetNode: a, relationshipWeightProperty: 'weight'
+}) YIELD nodeIds, totalCost
+WITH gds.util.asNodes(nodeIds) AS ns, totalCost
+UNWIND range(0, size(ns)-1) AS i
+WITH i, ns[i] AS n, totalCost
+OPTIONAL MATCH (n:Action)-[:REQUIRES_TOOL]->(t)
+RETURN i AS step_no,
+       coalesce(n.display, n.name, labels(n)[0]) AS step,
+       n.time AS time_min,
+       t.name AS tool,
+       totalCost AS path_weight
+ORDER BY step_no;
+
+MATCH (s:Start {name:'Start'}), (a:Action {name:$actionName})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s, targetNode: a, relationshipWeightProperty: 'weight'
+}) YIELD nodeIds, totalCost
+WITH gds.util.asNodes(nodeIds) AS ns, totalCost
+RETURN [n IN ns | coalesce(n.display, n.name, labels(n)[0])] AS steps,
+       totalCost AS path_weight;
+
+MATCH (s:Start {name:'Start'}), (a:Action {name:$actionName})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s, targetNode: a, relationshipWeightProperty: 'weight'
+}) YIELD nodeIds, totalCost
+WITH gds.util.asNodes(nodeIds) AS ns, totalCost
+WITH ns, totalCost, range(0, size(ns)-2) AS idx
+UNWIND idx AS i
+WITH ns[i] AS n1, ns[i+1] AS n2, totalCost
+MATCH p = (n1)-[:NEXT_STEP]->(n2)
+RETURN p, totalCost;
+
+MATCH (s:Start {name:'Start'}), (a:Action {name:$actionName})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s, targetNode: a, relationshipWeightProperty:'weight'
+}) YIELD nodeIds, totalCost
+WITH gds.util.asNodes(nodeIds) AS ns, totalCost
+UNWIND range(0, size(ns)-2) AS i
+MATCH p=(ns[i])-[:NEXT_STEP]->(ns[i+1])
+RETURN p, totalCost;
+
+:param { actionName: 'Unscrew PCB' }
+
+MATCH (s:Start {name:'Start'}), (a:Action {name:$actionName})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode:s, targetNode:a, relationshipWeightProperty:'weight'
+}) YIELD nodeIds
+RETURN gds.util.asNodes(nodeIds) AS nodes;
+
+MATCH (a:Action)-[:REMOVES]->(p)
+OPTIONAL MATCH (a)-[:REQUIRES_TOOL]->(t)
+RETURN a.name AS action, p.name AS part, a.time AS time_min, t.name AS tool
+ORDER BY part;
+
+MATCH (a:Action)
+OPTIONAL MATCH (a)-[:REMOVES]->(p)
+OPTIONAL MATCH (a)-[:REQUIRES_TOOL]->(t)
+RETURN coalesce(a.name, 'Action '+toString(id(a)))   AS action,
+       a.time                                        AS time_min,
+       t.name                                        AS tool,
+       p.name                                        AS removes_part
+ORDER BY removes_part IS NULL, action;
+
+MATCH (n) 
+WHERE n.label IS NOT NULL
+RETURN DISTINCT "node" as entity, n.label AS label LIMIT 25
+UNION ALL 
+MATCH ()-[r]-() 
+WHERE r.label IS NOT NULL
+RETURN DISTINCT "relationship" AS entity, r.label AS label LIMIT 25;
+
+MATCH (n) 
+WHERE n.id IS NOT NULL
+RETURN DISTINCT "node" as entity, n.id AS id LIMIT 25
+UNION ALL 
+MATCH ()-[r]-() 
+WHERE r.id IS NOT NULL
+RETURN DISTINCT "relationship" AS entity, r.id AS id LIMIT 25;
+
+// Disassembly-only view (no BOM links)
+MATCH p=(s:Start)-[:NEXT_STEP*]->(e:End)
+WITH p, [n IN nodes(p) WHERE 'Action' IN labels(n)] AS acts
+OPTIONAL MATCH p2=(a)-[:REMOVES]->(t:Component|Connector)
+WHERE a IN acts
+OPTIONAL MATCH p3=(a)-[:REQUIRES_TOOL]->(tool:Tool)
+RETURN p, p2, p3;
+
+// Whole disassembly map as paths: NEXT_STEP to each removing Action, REMOVES to parts,
+// plus the Start -> End spine for context.
+
+MATCH (s:Start {name:'Start'})
+
+CALL {
+  // Union: edges for each part’s shortest route AND the Start->End spine
+  WITH s
+  // -- Part routes
+  MATCH (target)<-[:REMOVES]-(a:Action)
+  CALL gds.shortestPath.dijkstra.stream('process', {
+    sourceNode: s, targetNode: a, relationshipWeightProperty: 'weight'
+  }) YIELD nodeIds
+  WITH 'part' AS kind, a, target, gds.util.asNodes(nodeIds) AS ns
+  UNWIND range(0, size(ns)-2) AS i
+  RETURN kind, ns[i] AS n1, ns[i+1] AS n2, a, target
+  UNION
+  // -- Start -> End spine (context)
+  WITH s
+  MATCH (e:End)
+  CALL gds.shortestPath.dijkstra.stream('process', {
+    sourceNode: s, targetNode: e, relationshipWeightProperty: 'weight'
+  }) YIELD nodeIds
+  WITH 'spine' AS kind, gds.util.asNodes(nodeIds) AS ns
+  UNWIND range(0, size(ns)-2) AS i
+  RETURN kind, ns[i] AS n1, ns[i+1] AS n2, NULL AS a, NULL AS target
+}
+
+// Build displayable paths
+MATCH p1 = (n1)-[:NEXT_STEP]->(n2)
+OPTIONAL MATCH p2 = (a)-[:REMOVES]->(target)
+RETURN p1, p2;
+
+// Parts missing a REMOVES link
+MATCH (p:Component)
+WHERE NOT EXISTS { MATCH (:Action)-[:REMOVES]->(p) }
+RETURN 'Component' AS type, p.name AS part, id(p)
+UNION
+MATCH (p:Connector)
+WHERE NOT EXISTS { MATCH (:Action)-[:REMOVES]->(p) }
+RETURN 'Connector' AS type, p.name AS part, id(p)
+ORDER BY type, part;
+
+// Example to add one missing link
+MATCH (a:Action {name:'Unscrew PCB'}), (p:Component {name:'Battery clip plus'})
+MERGE (a)-[:REMOVES]->(p);
+
+// Whole disassembly map as paths: NEXT_STEP to each removing Action, REMOVES to parts,
+// plus the Start -> End spine for context.
+
+MATCH (s:Start {name:'Start'})
+
+CALL {
+  // Union: edges for each part’s shortest route AND the Start->End spine
+  WITH s
+  // -- Part routes
+  MATCH (target)<-[:REMOVES]-(a:Action)
+  CALL gds.shortestPath.dijkstra.stream('process', {
+    sourceNode: s, targetNode: a, relationshipWeightProperty: 'weight'
+  }) YIELD nodeIds
+  WITH 'part' AS kind, a, target, gds.util.asNodes(nodeIds) AS ns
+  UNWIND range(0, size(ns)-2) AS i
+  RETURN kind, ns[i] AS n1, ns[i+1] AS n2, a, target
+  UNION
+  // -- Start -> End spine (context)
+  WITH s
+  MATCH (e:End)
+  CALL gds.shortestPath.dijkstra.stream('process', {
+    sourceNode: s, targetNode: e, relationshipWeightProperty: 'weight'
+  }) YIELD nodeIds
+  WITH 'spine' AS kind, gds.util.asNodes(nodeIds) AS ns
+  UNWIND range(0, size(ns)-2) AS i
+  RETURN kind, ns[i] AS n1, ns[i+1] AS n2, NULL AS a, NULL AS target
+}
+
+// Build displayable paths
+MATCH p1 = (n1)-[:NEXT_STEP]->(n2)
+OPTIONAL MATCH p2 = (a)-[:REMOVES]->(target)
+RETURN p1, p2;
+
+// Whole disassembly map (flattened so Graph view renders)
+MATCH (s:Start {name:'Start'})
+
+// A) shortest Start -> (removing Action) for each part
+CALL {
+  WITH s
+  MATCH (target)<-[:REMOVES]-(a:Action)
+  WITH s, target, a
+  CALL gds.shortestPath.dijkstra.stream('process', {
+    sourceNode: s, targetNode: a, relationshipWeightProperty: 'weight'
+  }) YIELD nodeIds
+  WITH target, a, gds.util.asNodes(nodeIds) AS ns
+  WITH target, a, ns, range(0, size(ns)-2) AS idx
+  UNWIND idx AS i
+  WITH target, a, ns[i] AS n1, ns[i+1] AS n2
+  MATCH (n1)-[rel:NEXT_STEP]->(n2)
+  RETURN collect(DISTINCT rel) AS pathRels,
+         collect(DISTINCT a)   AS acts,
+         collect(DISTINCT target) AS parts
+}
+
+// B) shortest Start -> End path (context)
+CALL {
+  WITH s
+  MATCH (e:End)
+  CALL gds.shortestPath.dijkstra.stream('process', {
+    sourceNode: s, targetNode: e, relationshipWeightProperty: 'weight'
+  }) YIELD nodeIds
+  WITH gds.util.asNodes(nodeIds) AS ns
+  WITH ns, range(0, size(ns)-2) AS idx
+  UNWIND idx AS i
+  WITH ns[i] AS n1, ns[i+1] AS n2
+  MATCH (n1)-[rel:NEXT_STEP]->(n2)
+  RETURN collect(DISTINCT rel) AS endRels
+}
+
+// C) flatten the lists so Browser can draw them
+WITH pathRels, endRels, acts, parts
+WITH [r IN pathRels | r] + [r IN endRels | r] AS allrels, acts, parts
+UNWIND allrels AS rel
+WITH DISTINCT rel, acts, parts
+// add matching REMOVES edges (also as individual rels)
+OPTIONAL MATCH (a:Action)-[rem:REMOVES]->(t)
+WHERE a IN acts AND t IN parts
+RETURN DISTINCT rel, rem;
+
+// A single graph that contains:
+// - all NEXT_STEP edges on the shortest path Start -> removing Action for every part
+// - the REMOVES edges Action -> Part
+// - the shortest Start -> End path for context
+
+MATCH (s:Start {name:'Start'})
+
+// ---- A) union of shortest paths to each removing action ----
+CALL {
+  WITH s
+  MATCH (target)<-[:REMOVES]-(a:Action)
+  WITH s, target, a
+  CALL gds.shortestPath.dijkstra.stream('process', {
+    sourceNode: s, targetNode: a, relationshipWeightProperty: 'weight'
+  }) YIELD nodeIds
+
+  // define ns first, then compute the index range in a separate WITH
+  WITH target, a, gds.util.asNodes(nodeIds) AS ns
+  WITH target, a, ns, range(0, size(ns)-2) AS idx
+  UNWIND idx AS i
+  WITH target, a, ns[i] AS n1, ns[i+1] AS n2
+  MATCH (n1)-[rel:NEXT_STEP]->(n2)
+  RETURN collect(DISTINCT rel) AS pathRels,
+         collect(DISTINCT a)   AS acts,
+         collect(DISTINCT target) AS parts
+}
+
+// ---- B) shortest Start -> End path (context) ----
+CALL {
+  WITH s
+  MATCH (e:End)
+  CALL gds.shortestPath.dijkstra.stream('process', {
+    sourceNode: s, targetNode: e, relationshipWeightProperty: 'weight'
+  }) YIELD nodeIds
+
+  WITH gds.util.asNodes(nodeIds) AS ns
+  WITH ns, range(0, size(ns)-2) AS idx
+  UNWIND idx AS i
+  WITH ns[i] AS n1, ns[i+1] AS n2
+  MATCH (n1)-[rel:NEXT_STEP]->(n2)
+  RETURN collect(DISTINCT rel) AS endRels
+}
+
+// ---- C) add the REMOVES edges to the parts on those routes ----
+WITH pathRels, acts, parts, endRels
+MATCH (a:Action)-[rem:REMOVES]->(t)
+WHERE a IN acts AND t IN parts
+RETURN pathRels AS next_steps_to_parts,
+       collect(rem) AS removes_edges,
+       endRels      AS start_to_end_path;
+
+// Start node for all routes
+MATCH (s:Start {name:'Start'})
+
+// ---- A) union of shortest paths to each removing action ----
+CALL {
+  WITH s
+  MATCH (target)<-[:REMOVES]-(a:Action)
+  WITH s, target, a
+  CALL gds.shortestPath.dijkstra.stream('process', {
+    sourceNode: s, targetNode: a, relationshipWeightProperty: 'weight'
+  }) YIELD nodeIds
+  WITH target, a, gds.util.asNodes(nodeIds) AS ns,
+       range(0, size(ns)-2) AS idx
+  UNWIND idx AS i
+  WITH target, a, ns[i]   AS n1, ns[i+1] AS n2
+  MATCH (n1)-[rel:NEXT_STEP]->(n2)
+  RETURN collect(DISTINCT rel) AS pathRels,
+         collect(DISTINCT a)   AS acts,
+         collect(DISTINCT target) AS parts
+}
+
+// ---- B) shortest Start -> End path (context) ----
+CALL {
+  WITH s
+  MATCH (e:End)
+  CALL gds.shortestPath.dijkstra.stream('process', {
+    sourceNode: s, targetNode: e, relationshipWeightProperty: 'weight'
+  }) YIELD nodeIds
+  WITH gds.util.asNodes(nodeIds) AS ns,
+       range(0, size(ns)-2) AS idx
+  UNWIND idx AS i
+  WITH ns[i] AS n1, ns[i+1] AS n2
+  MATCH (n1)-[rel:NEXT_STEP]->(n2)
+  RETURN collect(DISTINCT rel) AS endRels
+}
+
+// ---- C) add the REMOVES edges to the parts ----
+WITH pathRels, acts, parts, endRels
+MATCH (a:Action)-[rem:REMOVES]->(t)
+WHERE a IN acts AND t IN parts
+RETURN pathRels AS next_steps_to_parts,
+       collect(rem) AS removes_edges,
+       endRels      AS start_to_end_path;
+
+// Start node for all routes
+MATCH (s:Start {name:'Start'})
+
+// ---- A) union of shortest paths to each removing action ----
+CALL {
+  WITH s
+  MATCH (target)<-[:REMOVES]-(a:Action)
+  WITH s, target, a
+  CALL gds.shortestPath.dijkstra.stream('process', {
+    sourceNode: s, targetNode: a, relationshipWeightProperty: 'weight'
+  }) YIELD nodeIds
+  WITH target, a, gds.util.asNodes(nodeIds) AS ns,
+       range(0, size(ns)-2) AS idx
+  UNWIND idx AS i
+  WITH target, a, ns[i]   AS n1, ns[i+1] AS n2
+  MATCH (n1)-[rel:NEXT_STEP]->(n2)
+  RETURN collect(DISTINCT rel) AS pathRels,
+         collect(DISTINCT a)   AS acts,
+         collect(DISTINCT target) AS parts
+}
+
+// ---- B) shortest Start -> End path (context) ----
+CALL {
+  WITH s
+  MATCH (e:End)
+  CALL gds.shortestPath.dijkstra.stream('process', {
+    sourceNode: s, targetNode: e, relationshipWeightProperty: 'weight'
+  }) YIELD nodeIds
+  WITH gds.util.asNodes(nodeIds) AS ns,
+       range(0, size(ns)-2) AS idx
+  UNWIND idx AS i
+  WITH ns[i] AS n1, ns[i+1] AS n2
+  MATCH (n1)-[rel:NEXT_STEP]->(n2)
+  RETURN collect(DISTINCT rel) AS endRels
+}
+
+// ---- C) add the REMOVES edges to the parts ----
+WITH pathRels, acts, parts, endRels
+MATCH (a:Action)-[rem:REMOVES]->(t)
+WHERE a IN acts AND t IN parts
+RETURN pathRels AS next_steps_to_parts,
+       collect(rem) AS removes_edges,
+       endRels      AS start_to_end_path;
+
+// Start node for all routes
+MATCH (s:Start {name:'Start'})
+
+// ----- union of shortest paths to each removing action -----
+CALL {
+  WITH s
+  MATCH (target)<-[:REMOVES]-(a:Action)
+  WITH s, target, a
+  CALL gds.shortestPath.dijkstra.stream('process', {
+    sourceNode: s, targetNode: a, relationshipWeightProperty: 'weight'
+  }) YIELD nodeIds
+  WITH target, a, gds.util.asNodes(nodeIds) AS ns
+  UNWIND range(0, size(ns)-2) AS i
+  MATCH (ns[i])-[rel:NEXT_STEP]->(ns[i+1])
+  RETURN collect(DISTINCT rel) AS pathRels, collect(DISTINCT a) AS acts, collect(DISTINCT target) AS parts
+}
+
+// ----- shortest Start -> End path (context)
+CALL {
+  WITH s
+  MATCH (e:End)
+  CALL gds.shortestPath.dijkstra.stream('process', {
+    sourceNode: s, targetNode: e, relationshipWeightProperty: 'weight'
+  }) YIELD nodeIds
+  WITH gds.util.asNodes(nodeIds) AS ns
+  UNWIND range(0, size(ns)-2) AS i
+  MATCH (ns[i])-[rel:NEXT_STEP]->(ns[i+1])
+  RETURN collect(DISTINCT rel) AS endRels
+}
+
+// ----- the REMOVES links to parts for those actions
+WITH pathRels, acts, parts, endRels
+MATCH (a:Action)-[rem:REMOVES]->(t)
+WHERE a IN acts AND t IN parts
+RETURN pathRels AS next_steps_to_parts,
+       collect(rem) AS removes_edges,
+       endRels      AS start_to_end_path;
+
+MATCH p=(s:Start)-[:NEXT_STEP*]->(e:End) RETURN p;
+
+:style
+
+:style reset/* Default node look */
+node {
+  caption: 'name';
+  size: 42px;
+  color: #E5EEF7;
+  border-color: #344E62;
+  border-width: 1.5px;
+}
+
+/* Labels */
+node.Start     { caption: 'name';    color: #0E9F6E; size: 48px; }
+node.End       { caption: 'name';    color: #EF4444; size: 48px; }
+node.Action    { caption: 'display'; color: #60A5FA; }
+node.Component { caption: 'name';    color: #CBD5E1; }
+node.Connector { caption: 'name';    color: #FBBF24; }
+node.Tool      { caption: 'name';    color: #C084FC; }
+
+/* Relationships */
+relationship { color: #9FB3C8; shaft-width: 2px; font-size: 10px; }
+relationship.NEXT_STEP     { caption: 'weight';  color: #60A5FA; }
+relationship.REMOVES       { caption: 'REMOVES'; color: #F59E0B; dashed: true; }
+relationship.REQUIRES_TOOL { caption: 'REQUIRES'; color: #C084FC; }
+
+:style reset
+
+:style reset
+
+:style
+
+/* Default node look */
+node {
+  caption: 'name';
+  size: 42px;
+  color: #E5EEF7;
+  border-color: #344E62;
+  border-width: 1.5px;
+}
+
+/* Labels */
+node.Start     { caption: 'name';    color: #0E9F6E; size: 48px; }
+node.End       { caption: 'name';    color: #EF4444; size: 48px; }
+node.Action    { caption: 'display'; color: #60A5FA; }
+node.Component { caption: 'name';    color: #CBD5E1; }
+node.Connector { caption: 'name';    color: #FBBF24; }
+node.Tool      { caption: 'name';    color: #C084FC; }
+
+/* Relationships */
+relationship { color: #9FB3C8; shaft-width: 2px; font-size: 10px; }
+relationship.NEXT_STEP     { caption: 'weight';  color: #60A5FA; }
+relationship.REMOVES       { caption: 'REMOVES'; color: #F59E0B; dashed: true; }
+relationship.REQUIRES_TOOL { caption: 'REQUIRES'; color: #C084FC; }
+
+:style
+
+node { caption: 'name'; size: 42px; }
+node.Start     { caption: 'name';    color:#0E9F6E; size:48px; }
+node.End       { caption: 'name';    color:#EF4444; size:48px; }
+node.Action    { caption: 'display'; color:#60A5FA; }
+node.Component { caption: 'name';    color:#CBD5E1; }
+node.Connector { caption: 'name';    color:#FBBF24; }
+relationship { color:#9FB3C8; shaft-width:2px; font-size:10px; }
+relationship.NEXT_STEP { caption:'weight'; color:#60A5FA; }
+relationship.REMOVES   { caption:'REMOVES'; color:#F59E0B; dashed:true; }
+relationship.REQUIRES_TOOL { caption:'REQUIRES'; color:#C084FC; };
+
+MATCH (a:Action)
+OPTIONAL MATCH (a)-[:REQUIRES_TOOL]->(t:Tool)
+WITH a,
+     coalesce(a.name, 'Action ' + toString(id(a))) AS nm,
+     toInteger(coalesce(a.time,1)) AS tm,
+     coalesce(t.name,'None') AS tool
+SET a.display = nm + ' | t=' + toString(tm) + 'm | tool=' + tool;
+
+CALL gds.graph.drop('process', false);
+CALL gds.graph.project(
+  'process',
+  ['Start','Action','End'],
+  { NEXT_STEP: { properties:'weight', orientation:'UNDIRECTED' } }
+);
+
+:style 
+/* Default node look */
+node {
+  caption: 'name';
+  size: 42px;
+  color: #E5EEF7;
+  border-color: #344E62;
+  border-width: 1.5px;
+}
+
+/* Labels */
+node.Start     { caption: 'name';    color: #0E9F6E; size: 48px; }
+node.End       { caption: 'name';    color: #EF4444; size: 48px; }
+node.Action    { caption: 'display'; color: #60A5FA; }
+node.Component { caption: 'name';    color: #CBD5E1; }
+node.Connector { caption: 'name';    color: #FBBF24; }
+node.Tool      { caption: 'name';    color: #C084FC; }
+
+/* Default relationship look */
+relationship {
+  color: #9FB3C8;
+  shaft-width: 2px;
+  font-size: 10px;
+}
+
+/* Show weights on NEXT_STEP edges */
+relationship.NEXT_STEP {
+  color: #60A5FA;
+  caption: 'weight';
+}
+
+/* Show REMOVES clearly */
+relationship.REMOVES {
+  color: #F59E0B;
+  caption: 'REMOVES';
+  dashed: true;
+}
+
+/* Optional: show REQUIRES tool edges */
+relationship.REQUIRES_TOOL {
+  color: #C084FC;
+  caption: 'REQUIRES';
+}
+
+:style 
+/* Default node look */
+node {
+  caption: 'name';
+  size: 42px;
+  color: #E5EEF7;
+  border-color: #344E62;
+  border-width: 1.5px;
+}
+
+/* Labels */
+node.Start     { caption: 'name';    color: #0E9F6E; size: 48px; }
+node.End       { caption: 'name';    color: #EF4444; size: 48px; }
+node.Action    { caption: 'display'; color: #60A5FA; }
+node.Component { caption: 'name';    color: #CBD5E1; }
+node.Connector { caption: 'name';    color: #FBBF24; }
+node.Tool      { caption: 'name';    color: #C084FC; }
+
+/* Default relationship look */
+relationship {
+  color: #9FB3C8;
+  shaft-width: 2px;
+  font-size: 10px;
+}
+
+/* Show weights on NEXT_STEP edges */
+relationship.NEXT_STEP {
+  color: #60A5FA;
+  caption: 'weight';
+}
+
+/* Show REMOVES clearly */
+relationship.REMOVES {
+  color: #F59E0B;
+  caption: 'REMOVES';
+  dashed: true;
+}
+
+/* Optional: show REQUIRES tool edges */
+relationship.REQUIRES_TOOL {
+  color: #C084FC;
+  caption: 'REQUIRES';
+}
+
+:style 
+/* Default node look */
+node {
+  caption: 'name';
+  size: 42px;
+  color: #E5EEF7;
+  border-color: #344E62;
+  border-width: 1.5px;
+}
+
+/* Labels */
+node.Start     { caption: 'name';    color: #0E9F6E; size: 48px; }
+node.End       { caption: 'name';    color: #EF4444; size: 48px; }
+node.Action    { caption: 'display'; color: #60A5FA; }
+node.Component { caption: 'name';    color: #CBD5E1; }
+node.Connector { caption: 'name';    color: #FBBF24; }
+node.Tool      { caption: 'name';    color: #C084FC; }
+
+/* Default relationship look */
+relationship {
+  color: #9FB3C8;
+  shaft-width: 2px;
+  font-size: 10px;
+}
+
+/* Show weights on NEXT_STEP edges */
+relationship.NEXT_STEP {
+  color: #60A5FA;
+  caption: 'weight';
+}
+
+/* Show REMOVES clearly */
+relationship.REMOVES {
+  color: #F59E0B;
+  caption: 'REMOVES';
+  dashed: true;
+}
+
+/* Optional: show REQUIRES tool edges */
+relationship.REQUIRES_TOOL {
+  color: #C084FC;
+  caption: 'REQUIRES';
+}
+
+:style
+
+:style
+
+:style
+
+:style
+
+:style
+
+:style
+
+:style
+
+MATCH (a:Action)
+OPTIONAL MATCH (a)-[:REQUIRES_TOOL]->(t:Tool)
+WITH a,
+     coalesce(a.name, 'Action ' + toString(id(a))) AS nm,
+     toInteger(coalesce(a.time,1)) AS tm,
+     coalesce(t.name,'None') AS tool
+SET a.display = nm + ' | t=' + toString(tm) + 'm | tool=' + tool;
+
+MATCH p=()-[:PRECEDES]->() RETURN p LIMIT 25;
+
+MATCH p=()-[:MADE_OF]->() RETURN p LIMIT 25;
+
+MATCH p=()-[:JOINED_BY]->() RETURN p LIMIT 25;
+
+MATCH (n:End) RETURN n LIMIT 25;
+
+MATCH (n:Start) RETURN n LIMIT 25;
+
+MATCH (n:Action) RETURN n LIMIT 25;
+
+MATCH (n:Connector) RETURN n LIMIT 25;
+
+MATCH (n:Component) RETURN n LIMIT 25;
+
+{
+  "node": { "caption": "name", "size": "44px" },
+  "labels": {
+    "Action":    { "caption": "display", "color": "#60A5FA" },
+    "Start":     { "caption": "name",    "color": "#0E9F6E" },
+    "End":       { "caption": "name",    "color": "#EF4444" },
+    "Component": { "caption": "name",    "color": "#CBD5E1" },
+    "Connector": { "caption": "name",    "color": "#FBBF24" },
+    "Tool":      { "caption": "name",    "color": "#C084FC" }
+  },
+  "relationships": {
+    "NEXT_STEP":     { "caption": "weight",   "color": "#60A5FA", "arrow-filled": true },
+    "REMOVES":       { "caption": "REMOVES",  "color": "#F59E0B", "dashed": true },
+    "REQUIRES_TOOL": { "caption": "REQUIRES", "color": "#C084FC" }
+  }
+};
+
+:style
+
+:style
+
+{
+  "node": {"caption":"name","size":"44px"},
+  "labels": {
+    "Action":    {"caption":"display","color":"#60A5FA"},
+    "Start":     {"caption":"name","color":"#0E9F6E"},
+    "End":       {"caption":"name","color":"#EF4444"},
+    "Component": {"caption":"name"},
+    "Connector": {"caption":"name"}
+  },
+  "relationships": {
+    "NEXT_STEP": {"caption":"weight","color":"#60A5FA","arrow-filled":true},
+    "REMOVES":   {"caption":"REMOVES","color":"#F59E0B","dashed":true}
+  }
+};
+
+MATCH (a:Action)
+OPTIONAL MATCH (a)-[:REQUIRES_TOOL]->(t:Tool)
+WITH a,
+     coalesce(a.name, 'Action ' + toString(id(a))) AS nm,
+     toInteger(coalesce(a.time,1)) AS tm,
+     coalesce(t.name, 'None') AS tool
+SET a.display = nm + ' | t=' + toString(tm) + 'm | tool=' + tool;
+
+MATCH (target)<-[:REMOVES]-(a:Action)
+WITH DISTINCT target, a
+MATCH (s:Start {name:'Start'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s, targetNode: a, relationshipWeightProperty:'weight'
+})
+YIELD totalCost, nodeIds
+WITH target, totalCost, gds.util.asNodes(nodeIds) AS ns
+WITH target, totalCost,
+     [n IN ns WHERE 'Action' IN labels(n)] AS acts,
+     reduce(m=0, x IN [n IN ns WHERE 'Action' IN labels(n) | coalesce(n.time,1)] | m + x) AS minutes
+UNWIND acts AS act
+OPTIONAL MATCH (act)-[:REQUIRES_TOOL]->(t:Tool)
+WITH target, minutes, totalCost, collect(DISTINCT t.name) AS tools
+RETURN coalesce(target.name, labels(target)[0] + ' ' + toString(id(target))) AS part,
+       minutes AS minutes_to_remove,
+       totalCost AS weight_cost,
+       tools
+ORDER BY part;
+
+MATCH (target)<-[:REMOVES]-(a:Action)
+WITH DISTINCT target, a
+MATCH (s:Start {name:'Start'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s, targetNode: a, relationshipWeightProperty:'weight'
+})
+YIELD totalCost, nodeIds
+WITH target, totalCost, gds.util.asNodes(nodeIds) AS ns
+UNWIND range(0, size(ns)-1) AS i
+WITH target, totalCost, i, ns AS nsAll, ns[i] AS n,
+     (CASE WHEN i < size(ns)-1 THEN ns[i+1] END) AS n_next
+OPTIONAL MATCH (n)-[r:NEXT_STEP]->(n_next)
+OPTIONAL MATCH (n:Action)-[:REQUIRES_TOOL]->(t:Tool)
+RETURN coalesce(target.name, labels(target)[0] + ' ' + toString(id(target))) AS part,
+       i AS step_no,
+       coalesce(n.display, n.name, labels(n)[0]) AS node,
+       labels(n) AS labels,
+       n.time AS action_time,
+       t.name AS requires_tool,
+       r.weight AS edge_weight,
+       totalCost AS path_weight_cost
+ORDER BY part, step_no;
+
+// For each part with a REMOVES action, return the real NEXT_STEP edges on the
+// Start→…→Action shortest path, plus the REMOVES edge to the part.
+MATCH (target)<-[:REMOVES]-(a:Action)
+WITH DISTINCT target, a
+
+MATCH (s:Start {name:'Start'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s,
+  targetNode: a,
+  relationshipWeightProperty: 'weight'
+})
+YIELD totalCost, nodeIds
+WITH target, a, totalCost, gds.util.asNodes(nodeIds) AS ns
+
+// build consecutive pairs (n1,n2) on the path
+WITH target, a, totalCost, ns, range(0, size(ns)-2) AS idxs
+UNWIND idxs AS i
+WITH target, a, totalCost, ns[i] AS n1, ns[i+1] AS n2
+MATCH r = (n1)-[rel:NEXT_STEP]->(n2)
+WITH target, a, totalCost, collect(rel) AS next_edges
+MATCH rem = (a)-[:REMOVES]->(target)
+RETURN target.name AS part, totalCost AS weight_cost, next_edges, rem
+ORDER BY part;
+
+CALL gds.graph.drop('process', false);
+CALL gds.graph.project(
+  'process',
+  ['Start','Action','End'],
+  { NEXT_STEP: { properties:'weight', orientation:'UNDIRECTED' } }
+);
+
+MATCH (a:Action {name:'Remove Top Housing'}), (p:Component {name:$part})
+MERGE (a)-[:REMOVES]->(p);
+
+MATCH (p)
+WHERE (p:Component OR p:Connector)
+  AND (p.name = $part OR id(p) = $partId)
+OPTIONAL MATCH (a:Action)-[:REMOVES]->(p)
+RETURN p.name AS part, count(a) AS removes_links, collect(a.name)[0..5] AS removed_by;
+
+:style
+{
+  "node": {"caption":"name","size":"44px"},
+  "labels": {
+    "Action": {"caption":"display","color":"#60A5FA"},
+    "Start": {"caption":"name","color":"#0E9F6E"},
+    "End": {"caption":"name","color":"#EF4444"},
+    "Component": {"caption":"name"},
+    "Connector": {"caption":"name"}
+  },
+  "relationships": {
+    "NEXT_STEP": {"caption":"weight","color":"#60A5FA","arrow-filled":true},
+    "REMOVES":   {"caption":"REMOVES","color":"#F59E0B","dashed":true}
+  }
+}
+
+:style
+{
+  "node": {"caption":"name","size":"44px"},
+  "labels": {
+    "Action": {"caption":"display","color":"#60A5FA"},
+    "Start": {"caption":"name","color":"#0E9F6E"},
+    "End": {"caption":"name","color":"#EF4444"},
+    "Component": {"caption":"name"},
+    "Connector": {"caption":"name"}
+  },
+  "relationships": {
+    "NEXT_STEP": {"caption":"weight","color":"#60A5FA","arrow-filled":true},
+    "REMOVES":   {"caption":"REMOVES","color":"#F59E0B","dashed":true}
+  }
+}
+
+:style
+{
+  "node": {"caption":"name","size":"44px"},
+  "labels": {
+    "Action": {"caption":"display","color":"#60A5FA"},
+    "Start": {"caption":"name","color":"#0E9F6E"},
+    "End": {"caption":"name","color":"#EF4444"},
+    "Component": {"caption":"name"},
+    "Connector": {"caption":"name"}
+  },
+  "relationships": {
+    "NEXT_STEP": {"caption":"weight","color":"#60A5FA","arrow-filled":true},
+    "REMOVES":   {"caption":"REMOVES","color":"#F59E0B","dashed":true}
+  }
+}
+
+// 1) Target part & an action that removes it
+MATCH (target)
+WHERE (target:Component OR target:Connector)
+  AND ( target.name = $part OR id(target) = $partId OR toLower(target.name) CONTAINS toLower($part) )
+WITH target LIMIT 1
+MATCH (a:Action)-[:REMOVES]->(target)
+WITH target, a
+
+// 2) Use GDS shortest path from Start to that action
+MATCH (s:Start {name:'Start'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s,
+  targetNode: a,
+  relationshipWeightProperty: 'weight'
+})
+YIELD totalCost, nodeIds
+WITH target, totalCost, gds.util.asNodes(nodeIds) AS ns
+
+// 3) Get the last Action on the route (the removing action)
+WITH target, totalCost, ns,
+     last([n IN ns WHERE 'Action' IN labels(n)]) AS lastAct
+
+// 4) Return the real NEXT_STEP path (so arrows/weights show) + the REMOVES edge
+MATCH p=(:Start {name:'Start'})-[:NEXT_STEP*]->(lastAct)
+OPTIONAL MATCH rem=(lastAct)-[:REMOVES]->(target)
+RETURN p, rem, target, totalCost;
+
+// 1) Target part & an action that removes it
+MATCH (target)
+WHERE (target:Component OR target:Connector)
+  AND ( target.name = $part OR id(target) = $partId OR toLower(target.name) CONTAINS toLower($part) )
+WITH target LIMIT 1
+MATCH (a:Action)-[:REMOVES]->(target)
+WITH target, a
+
+// 2) Use GDS shortest path from Start to that action
+MATCH (s:Start {name:'Start'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s,
+  targetNode: a,
+  relationshipWeightProperty: 'weight'
+})
+YIELD totalCost, nodeIds
+WITH target, totalCost, gds.util.asNodes(nodeIds) AS ns
+
+// 3) Get the last Action on the route (the removing action)
+WITH target, totalCost, ns,
+     last([n IN ns WHERE 'Action' IN labels(n)]) AS lastAct
+
+// 4) Return the real NEXT_STEP path (so arrows/weights show) + the REMOVES edge
+MATCH p=(:Start {name:'Start'})-[:NEXT_STEP*]->(lastAct)
+OPTIONAL MATCH rem=(lastAct)-[:REMOVES]->(target)
+RETURN p, rem, target, totalCost;
+
+:param part => 'Battery clip plus';
+// or:  :param partId => 24
+
+MATCH (target)
+WHERE (target:Component OR target:Connector) AND target.name = $part
+MATCH (a:Action)-[:REMOVES]->(target)
+WITH target, a
+MATCH (s:Start {name:'Start'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s, targetNode: a, relationshipWeightProperty:'weight'
+})
+YIELD path
+WITH [x IN nodes(path) WHERE 'Action' IN labels(x)] AS acts
+RETURN reduce(t=0, a IN acts | t + coalesce(a.time,1)) AS minutes_to_remove;
+
+MATCH (a:Action {name:'Remove Top Housing'}), (p:Component {name:$part})
+MERGE (a)-[:REMOVES]->(p);
+
+MATCH (p)
+WHERE (p:Component OR p:Connector)
+  AND (p.name = $part OR id(p) = $partId)
+OPTIONAL MATCH (a:Action)-[:REMOVES]->(p)
+RETURN p.name AS part, count(a) AS removes_links, collect(a.name)[0..5] AS removed_by;
+
+:style
+{
+  "node": {"caption":"name","size":"44px"},
+  "labels": {
+    "Action": {"caption":"display","color":"#60A5FA"},
+    "Start": {"caption":"name","color":"#0E9F6E"},
+    "End": {"caption":"name","color":"#EF4444"},
+    "Component": {"caption":"name"},
+    "Connector": {"caption":"name"}
+  },
+  "relationships": {
+    "NEXT_STEP": {"caption":"weight","color":"#60A5FA","arrow-filled":true},
+    "REMOVES":   {"caption":"REMOVES","color":"#F59E0B","dashed":true}
+  }
+}
+
+MATCH (a:Action)
+OPTIONAL MATCH (a)-[:REQUIRES_TOOL]->(t:Tool)
+WITH a,
+     coalesce(a.name, 'Action ' + toString(id(a))) AS nm,
+     toInteger(coalesce(a.time,1)) AS tm,
+     coalesce(t.name,'None') AS tool
+SET a.display = nm + ' | t=' + toString(tm) + 'm | tool=' + tool;
+
+// 1) Target part & an action that removes it
+MATCH (target)
+WHERE (target:Component OR target:Connector)
+  AND ( target.name = $part OR id(target) = $partId OR toLower(target.name) CONTAINS toLower($part) )
+WITH target LIMIT 1
+MATCH (a:Action)-[:REMOVES]->(target)
+WITH target, a
+
+// 2) Use GDS shortest path from Start to that action
+MATCH (s:Start {name:'Start'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s,
+  targetNode: a,
+  relationshipWeightProperty: 'weight'
+})
+YIELD totalCost, nodeIds
+WITH target, totalCost, gds.util.asNodes(nodeIds) AS ns
+
+// 3) Get the last Action on the route (the removing action)
+WITH target, totalCost, ns,
+     last([n IN ns WHERE 'Action' IN labels(n)]) AS lastAct
+
+// 4) Return the real NEXT_STEP path (so arrows/weights show) + the REMOVES edge
+MATCH p=(:Start {name:'Start'})-[:NEXT_STEP*]->(lastAct)
+OPTIONAL MATCH rem=(lastAct)-[:REMOVES]->(target)
+RETURN p, rem, target, totalCost;
+
+:param part => 'Battery clip plus';
+// or:  :param partId => 24
+
+MATCH (target)
+WHERE (target:Component OR target:Connector) AND target.name = $part
+MATCH (a:Action)-[:REMOVES]->(target)
+WITH target, a
+MATCH (s:Start {name:'Start'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s, targetNode: a, relationshipWeightProperty:'weight'
+})
+YIELD path
+WITH [x IN nodes(path) WHERE 'Action' IN labels(x)] AS acts
+RETURN reduce(t=0, a IN acts | t + coalesce(a.time,1)) AS minutes_to_remove;
+
+MERGE (t:Tool {name:'Phillips #0'});
+MATCH (a:Action {name:'Unscrew PCB'})
+MERGE (a)-[:REQUIRES_TOOL]->(t);
+
+MATCH (a:Action)
+OPTIONAL MATCH (a)-[:REQUIRES_TOOL]->(t:Tool)
+WITH a,
+     coalesce(a.name, 'Action ' + toString(id(a))) AS nm,
+     toInteger(coalesce(a.time,1)) AS tm,
+     coalesce(t.name,'None') AS tool
+SET a.display = nm + ' | t=' + toString(tm) + 'm | tool=' + tool;
+
+MATCH (target)
+WHERE (target:Component OR target:Connector)
+  AND ( target.name = $part OR toLower(target.name) CONTAINS toLower($part) )
+WITH target LIMIT 1
+MATCH (a:Action)-[:REMOVES]->(target)
+WITH target, a
+MATCH (s:Start {name:'Start'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s, targetNode: a, relationshipWeightProperty:'weight'
+})
+YIELD totalCost, nodeIds
+WITH target, totalCost, gds.util.asNodes(nodeIds) AS ns
+UNWIND range(0, size(ns)-1) AS i
+WITH target, totalCost, i, ns AS nsAll, ns[i] AS n,
+     (CASE WHEN i < size(ns)-1 THEN ns[i+1] END) AS n_next
+OPTIONAL MATCH (n)-[r:NEXT_STEP]->(n_next)
+OPTIONAL MATCH (n:Action)-[:REQUIRES_TOOL]->(t:Tool)
+RETURN target.name AS part,
+       i AS step_no,
+       coalesce(n.name, labels(n)[0]) AS node,
+       labels(n) AS labels,
+       n.time AS action_time,
+       t.name AS requires_tool,
+       r.weight AS edge_weight,
+       totalCost AS path_weight_cost
+ORDER BY step_no;
+
+// draws Start→…→Action (real NEXT_STEP edges with weight) + REMOVES→ Part
+MATCH (target)
+WHERE (target:Component OR target:Connector)
+  AND ( target.name = $part OR toLower(target.name) CONTAINS toLower($part) )
+WITH target LIMIT 1
+MATCH (a:Action)-[:REMOVES]->(target)
+WITH target, a
+MATCH (s:Start {name:'Start'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s, targetNode: a, relationshipWeightProperty: 'weight'
+})
+YIELD totalCost, nodeIds
+WITH target, a, totalCost, gds.util.asNodes(nodeIds) AS ns
+WITH target, a, totalCost, ns, range(0, size(ns)-2) AS idxs
+UNWIND idxs AS i
+WITH target, a, totalCost, ns[i] AS n1, ns[i+1] AS n2
+MATCH r = (n1)-[rel:NEXT_STEP]->(n2)
+WITH target, a, totalCost, collect(rel) AS rels
+MATCH (a)-[rem:REMOVES]->(target)
+RETURN rels AS next_steps, rem, target, totalCost;
+
+MATCH (target)
+WHERE (target:Component OR target:Connector)
+  AND ( target.name = $part OR id(target) = $partId OR toLower(target.name) CONTAINS toLower($part) )
+WITH target LIMIT 1
+MATCH (a:Action)-[:REMOVES]->(target)
+WITH target, a
+MATCH (s:Start {name:'Start'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s, targetNode: a, relationshipWeightProperty:'weight'
+})
+YIELD totalCost, nodeIds
+WITH target, totalCost, gds.util.asNodes(nodeIds) AS ns
+UNWIND range(0, size(ns)-1) AS i
+WITH target, totalCost, i, ns AS nsAll, ns[i] AS n,
+     (CASE WHEN i < size(ns)-1 THEN ns[i+1] END) AS n_next
+OPTIONAL MATCH (n)-[r:NEXT_STEP]->(n_next)
+OPTIONAL MATCH (n:Action)-[:REQUIRES_TOOL]->(t:Tool)
+RETURN target.name AS part,
+       i AS step_no,
+       coalesce(n.name, labels(n)[0]) AS node,
+       labels(n) AS labels,
+       n.time AS action_time,
+       t.name AS requires_tool,
+       r.weight AS edge_weight,
+       totalCost AS path_weight_cost
+ORDER BY step_no;
+
+// Target part & its removing action
+MATCH (target)
+WHERE (target:Component OR target:Connector)
+  AND ( target.name = $part OR id(target) = $partId OR toLower(target.name) CONTAINS toLower($part) )
+WITH target LIMIT 1
+MATCH (a:Action)-[:REMOVES]->(target)
+WITH target, a
+
+// Shortest route from Start to that action (uses your 'process' projection)
+MATCH (s:Start {name:'Start'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s,
+  targetNode: a,
+  relationshipWeightProperty: 'weight'
+})
+YIELD totalCost, nodeIds
+WITH target, a, totalCost, gds.util.asNodes(nodeIds) AS ns
+
+// Rebuild real NEXT_STEP edges so weights are visible (no PATH_0)
+WITH target, a, totalCost, ns, range(0, size(ns)-2) AS idxs
+UNWIND idxs AS i
+WITH target, a, totalCost, ns[i] AS n1, ns[i+1] AS n2
+MATCH r = (n1)-[rel:NEXT_STEP]->(n2)
+WITH target, a, totalCost, collect(rel) AS rels
+MATCH (a)-[rem:REMOVES]->(target)
+RETURN rels AS next_steps, rem, target, totalCost;
+
+:param actionId => 37;  // <-- change to the id you chose
+MATCH (a:Action) WHERE id(a) = $actionId
+MATCH (p) WHERE (p:Component OR p:Connector) AND (p.name = $part OR id(p) = $partId)
+MERGE (a)-[:REMOVES]->(p);
+
+MATCH (a:Action)
+RETURN id(a) AS id, coalesce(a.name,'Action ' + toString(id(a))) AS name, a.time
+ORDER BY id;
+
+// By NAME (or change WHERE to id(p) = $partId)
+MATCH (p)
+WHERE (p:Component OR p:Connector) AND (p.name = $part OR id(p) = $partId)
+OPTIONAL MATCH (a:Action)-[:REMOVES]->(p)
+RETURN p.name AS part,
+       count(a) AS removes_links,
+       collect(coalesce(a.name,'Action ' + toString(id(a)))) AS removed_by;
+
+:param part   => 'Battery clip plus';   // by name
+:param partId => 24;                    // or by id
+
+:param q => 'battery';
+MATCH (p)
+WHERE (p:Component OR p:Connector) AND toLower(coalesce(p.name,'')) CONTAINS toLower($q)
+RETURN labels(p)[0] AS type,
+       coalesce(p.name, labels(p)[0] + ' ' + toString(id(p))) AS part,
+       id(p) AS partId
+ORDER BY type, part;
+
+MATCH (c:Connector) WHERE c.name IS NULL
+SET c.name = 'Connector ' + toString(id(c));
+
+MATCH (c:Component) WHERE c.name IS NULL
+SET c.name = 'Component ' + toString(id(c));
+
+MATCH (target)
+WHERE id(target) = $partId AND (target:Component OR target:Connector)
+MATCH (a:Action)-[:REMOVES]->(target)
+WITH target, a
+MATCH (s:Start {name:'Start'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s, targetNode: a, relationshipWeightProperty:'weight'
+})
+YIELD totalCost, nodeIds, path
+WITH target, totalCost, gds.util.asNodes(nodeIds) AS ns
+WITH target, totalCost, ns, range(0, size(ns)-2) AS idxs
+UNWIND idxs AS i
+WITH target, totalCost, ns[i] AS n1, ns[i+1] AS n2
+MATCH r = (n1)-[rel:NEXT_STEP]->(n2)
+WITH target, totalCost, collect(rel) AS rels
+MATCH (a:Action)-[rem:REMOVES]->(target)
+RETURN rels AS next_steps, rem, target, totalCost;
+
+:param partId => 24;   // <-- put the id from step 1
+
+MATCH (target)
+WHERE (target:Component OR target:Connector)
+  AND ( target.name = $part OR toLower(target.name) CONTAINS toLower($part) )
+WITH target LIMIT 1
+MATCH (a:Action)-[:REMOVES]->(target)
+WITH target, a
+MATCH (s:Start {name:'Start'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s, targetNode: a, relationshipWeightProperty:'weight'
+})
+YIELD totalCost, nodeIds
+WITH target, totalCost, gds.util.asNodes(nodeIds) AS ns
+UNWIND range(0, size(ns)-1) AS i
+WITH target, totalCost, i, ns AS nsAll, ns[i] AS n,
+     (CASE WHEN i < size(ns)-1 THEN ns[i+1] END) AS n_next
+OPTIONAL MATCH (n)-[r:NEXT_STEP]->(n_next)
+OPTIONAL MATCH (n:Action)-[:REQUIRES_TOOL]->(t:Tool)
+RETURN target.name AS part,
+       i AS step_no,
+       coalesce(n.display, n.name, labels(n)[0]) AS node,
+       labels(n) AS labels,
+       n.time AS action_time,
+       t.name AS requires_tool,
+       r.weight AS edge_weight,
+       totalCost AS path_weight_cost
+ORDER BY step_no;
+
+// Target part & the action that removes it
+MATCH (target)
+WHERE (target:Component OR target:Connector)
+  AND ( target.name = $part OR toLower(target.name) CONTAINS toLower($part) )
+WITH target LIMIT 1
+MATCH (a:Action)-[:REMOVES]->(target)
+WITH target, a
+
+// Shortest route from Start to that action (GDS projection 'process' must exist)
+MATCH (s:Start {name:'Start'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s,
+  targetNode: a,
+  relationshipWeightProperty: 'weight'
+})
+YIELD totalCost, nodeIds
+WITH target, a, totalCost, gds.util.asNodes(nodeIds) AS ns
+
+// Rebuild real NEXT_STEP edges so you see weights (no PATH_0)
+WITH target, a, totalCost, ns, range(0, size(ns)-2) AS idxs
+UNWIND idxs AS i
+WITH target, a, totalCost, ns[i] AS n1, ns[i+1] AS n2
+MATCH r = (n1)-[rel:NEXT_STEP]->(n2)
+WITH target, a, totalCost, collect(rel) AS rels
+MATCH (a)-[rem:REMOVES]->(target)
+RETURN rels AS next_steps, rem, target, totalCost;
+
+:param part => 'Battery clip plus';   // <-- change to the exact name you picked
+
+:param q => 'battery';
+MATCH (p)
+WHERE (p:Component OR p:Connector) AND toLower(p.name) CONTAINS toLower($q)
+RETURN labels(p)[0] AS type, p.name AS part, id(p) AS partId
+ORDER BY type, part;
+
+MATCH p=()-[:JOINED_BY]->() RETURN p LIMIT 25;
+
+MATCH (a:Action {name:'Remove Top Housing'}), (p:Component {name:'Top Housing'})
+MERGE (a)-[:REMOVES]->(p);
+
+MATCH (a:Action {name:'Action 38'}) SET a.name = 'Remove Top Housing';
+MATCH (a:Action {name:'Action 39'}) SET a.name = 'Unscrew PCB';
+MATCH (a:Action {name:'Action 36'}) SET a.name = 'Detach Mouse Buttons';
+// …add more as needed…;
+
+MATCH (target)
+WHERE (target:Component OR target:Connector)
+  AND ( target.name = $part OR toLower(target.name) CONTAINS toLower($part) )
+WITH target LIMIT 1
+MATCH (a:Action)-[:REMOVES]->(target)
+WITH target, a
+MATCH (s:Start {name:'Start'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s, targetNode: a, relationshipWeightProperty:'weight'
+})
+YIELD totalCost, nodeIds
+WITH target, totalCost, gds.util.asNodes(nodeIds) AS ns
+UNWIND range(0, size(ns)-1) AS i
+WITH target, totalCost, i, ns AS nsAll, ns[i] AS n,
+     (CASE WHEN i < size(ns)-1 THEN ns[i+1] END) AS n_next
+OPTIONAL MATCH (n)-[r:NEXT_STEP]->(n_next)
+OPTIONAL MATCH (n:Action)-[:REQUIRES_TOOL]->(t:Tool)
+RETURN target.name AS part,
+       i AS step_no,
+       coalesce(n.display, n.name, labels(n)[0]) AS node,
+       labels(n) AS labels,
+       n.time AS action_time,
+       t.name AS requires_tool,
+       r.weight AS edge_weight,
+       totalCost AS path_weight_cost
+ORDER BY step_no;
+
+// Target part & its removing action
+MATCH (target)
+WHERE (target:Component OR target:Connector)
+  AND ( target.name = $part OR toLower(target.name) CONTAINS toLower($part) )
+WITH target LIMIT 1
+MATCH (a:Action)-[:REMOVES]->(target)
+WITH target, a
+
+// Use the GDS projection to get shortest weighted route
+MATCH (s:Start {name:'Start'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s,
+  targetNode: a,
+  relationshipWeightProperty: 'weight'
+})
+YIELD totalCost, nodeIds
+WITH target, totalCost, gds.util.asNodes(nodeIds) AS ns
+
+// Rebuild actual NEXT_STEP edges between consecutive nodes
+WITH target, totalCost, ns, range(0, size(ns)-2) AS idxs
+UNWIND idxs AS i
+WITH target, totalCost, ns[i] AS n1, ns[i+1] AS n2
+MATCH r = (n1)-[rel:NEXT_STEP]->(n2)
+WITH target, totalCost, collect(rel) AS rels
+// Include the REMOVES edge from the last Action to the part
+MATCH (lastAct:Action)-[rem:REMOVES]->(target)
+RETURN rels AS next_steps, rem, target, totalCost;
+
+MATCH p=(s:Start)-[:NEXT_STEP*]->(e:End)
+RETURN p;
+
+:style
+{
+  "background-color": "#0B1520",
+  "node": { "caption": "name", "size": "44px", "color": "#E5EEF7", "border-color": "#344E62", "border-width": 1.5 },
+  "relationship": { "color": "#9FB3C8", "thickness": "2px", "caption": "type" },
+  "labels": {
+    "Start":     { "color":"#0E9F6E", "size":"50px", "caption":"name" },
+    "End":       { "color":"#EF4444", "size":"50px", "caption":"name" },
+    "Action":    { "color":"#60A5FA", "caption":"display" },          // <-- uses the display text we set
+    "Component": { "color":"#CBD5E1", "caption":"name" },
+    "Connector": { "color":"#FBBF24", "caption":"name" },
+    "Tool":      { "color":"#C084FC", "caption":"name" }
+  },
+  "relationships": {
+    "NEXT_STEP":     { "color":"#60A5FA", "caption":"weight", "arrow-filled":true },
+    "REMOVES":       { "color":"#F59E0B", "caption":"REMOVES", "dashed":true },
+    "REQUIRES_TOOL": { "color":"#C084FC", "caption":"REQUIRES" }
+  }
+}
+
+// Fill missing names on parts (optional but recommended)
+MATCH (c:Component) WHERE c.name IS NULL SET c.name = 'Component ' + toString(id(c));
+MATCH (x:Connector) WHERE x.name IS NULL SET x.name = 'Connector ' + toString(id(x));
+
+// Build a display label for every Action: "Name | t=...m | tool=..."
+MATCH (a:Action)
+OPTIONAL MATCH (a)-[:REQUIRES_TOOL]->(t:Tool)
+WITH a,
+     coalesce(a.name, 'Action ' + toString(id(a)))          AS nm,
+     toInteger(coalesce(a.time,1))                          AS tm,
+     coalesce(t.name, 'None')                               AS tool
+SET  a.display = nm + ' | t=' + toString(tm) + 'm | tool=' + tool;
+
+MATCH (a:Action {name:'Action 38'}) SET a.name = 'Remove Top Housing';
+MATCH (a:Action {name:'Action 39'}) SET a.name = 'Unscrew PCB';
+MATCH (a:Action {name:'Action 36'}) SET a.name = 'Detach Mouse Buttons';
+// …add more as needed…;
+
+MATCH (target)
+WHERE (target:Component OR target:Connector)
+  AND ( target.name = $part OR toLower(target.name) CONTAINS toLower($part) )
+WITH target LIMIT 1
+MATCH (a:Action)-[:REMOVES]->(target)
+WITH target, a
+MATCH (s:Start {name:'Start'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s, targetNode: a, relationshipWeightProperty:'weight'
+})
+YIELD totalCost, nodeIds
+WITH target, totalCost, gds.util.asNodes(nodeIds) AS ns
+UNWIND range(0, size(ns)-1) AS i
+WITH target, totalCost, i, ns AS nsAll, ns[i] AS n,
+     (CASE WHEN i < size(ns)-1 THEN ns[i+1] END) AS n_next
+OPTIONAL MATCH (n)-[r:NEXT_STEP]->(n_next)
+OPTIONAL MATCH (n:Action)-[:REQUIRES_TOOL]->(t:Tool)
+RETURN target.name AS part,
+       i AS step_no,
+       coalesce(n.display, n.name, labels(n)[0]) AS node,
+       labels(n) AS labels,
+       n.time AS action_time,
+       t.name AS requires_tool,
+       r.weight AS edge_weight,
+       totalCost AS path_weight_cost
+ORDER BY step_no;
+
+// Target part & its removing action
+MATCH (target)
+WHERE (target:Component OR target:Connector)
+  AND ( target.name = $part OR toLower(target.name) CONTAINS toLower($part) )
+WITH target LIMIT 1
+MATCH (a:Action)-[:REMOVES]->(target)
+WITH target, a
+
+// Use the GDS projection to get shortest weighted route
+MATCH (s:Start {name:'Start'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s,
+  targetNode: a,
+  relationshipWeightProperty: 'weight'
+})
+YIELD totalCost, nodeIds
+WITH target, totalCost, gds.util.asNodes(nodeIds) AS ns
+
+// Rebuild actual NEXT_STEP edges between consecutive nodes
+WITH target, totalCost, ns, range(0, size(ns)-2) AS idxs
+UNWIND idxs AS i
+WITH target, totalCost, ns[i] AS n1, ns[i+1] AS n2
+MATCH r = (n1)-[rel:NEXT_STEP]->(n2)
+WITH target, totalCost, collect(rel) AS rels
+// Include the REMOVES edge from the last Action to the part
+MATCH (lastAct:Action)-[rem:REMOVES]->(target)
+RETURN rels AS next_steps, rem, target, totalCost;
+
+:param part => 'Top Housing';
+
+MATCH p=(s:Start)-[:NEXT_STEP*]->(e:End)
+RETURN p;
+
+:style
+{
+  "background-color": "#0B1520",
+  "node": { "caption": "name", "size": "44px", "color": "#E5EEF7", "border-color": "#344E62", "border-width": 1.5 },
+  "relationship": { "color": "#9FB3C8", "thickness": "2px", "caption": "type" },
+  "labels": {
+    "Start":     { "color":"#0E9F6E", "size":"50px", "caption":"name" },
+    "End":       { "color":"#EF4444", "size":"50px", "caption":"name" },
+    "Action":    { "color":"#60A5FA", "caption":"display" },          // <-- uses the display text we set
+    "Component": { "color":"#CBD5E1", "caption":"name" },
+    "Connector": { "color":"#FBBF24", "caption":"name" },
+    "Tool":      { "color":"#C084FC", "caption":"name" }
+  },
+  "relationships": {
+    "NEXT_STEP":     { "color":"#60A5FA", "caption":"weight", "arrow-filled":true },
+    "REMOVES":       { "color":"#F59E0B", "caption":"REMOVES", "dashed":true },
+    "REQUIRES_TOOL": { "color":"#C084FC", "caption":"REQUIRES" }
+  }
+}
+
+// Fill missing names on parts (optional but recommended)
+MATCH (c:Component) WHERE c.name IS NULL SET c.name = 'Component ' + toString(id(c));
+MATCH (x:Connector) WHERE x.name IS NULL SET x.name = 'Connector ' + toString(id(x));
+
+// Build a display label for every Action: "Name | t=...m | tool=..."
+MATCH (a:Action)
+OPTIONAL MATCH (a)-[:REQUIRES_TOOL]->(t:Tool)
+WITH a,
+     coalesce(a.name, 'Action ' + toString(id(a)))          AS nm,
+     toInteger(coalesce(a.time,1))                          AS tm,
+     coalesce(t.name, 'None')                               AS tool
+SET  a.display = nm + ' | t=' + toString(tm) + 'm | tool=' + tool;
+
+// Use by NAME (or change WHERE to id(target) = $partId)
+MATCH (target)
+WHERE (target:Component OR target:Connector)
+  AND ( target.name = $part OR toLower(target.name) CONTAINS toLower($part) )
+WITH target LIMIT 1
+MATCH (a:Action)-[:REMOVES]->(target)
+WITH target, a
+MATCH (s:Start {name:'Start'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s, targetNode: a, relationshipWeightProperty:'weight'
+})
+YIELD totalCost, nodeIds
+WITH target, totalCost, gds.util.asNodes(nodeIds) AS ns, range(0, size(nodeIds)-1) AS idxs
+UNWIND idxs AS i
+WITH target, totalCost, i, ns[i] AS n, (CASE WHEN i < size(ns)-1 THEN ns[i+1] END) AS n_next
+OPTIONAL MATCH (n)-[r:NEXT_STEP]->(n_next)
+OPTIONAL MATCH (n:Action)-[:REQUIRES_TOOL]->(t:Tool)
+RETURN target.name AS part,
+       i AS step_no,
+       coalesce(n.name, labels(n)[0]) AS node,
+       labels(n) AS labels,
+       n.time AS action_time,
+       t.name AS requires_tool,
+       r.weight AS edge_weight,
+       totalCost AS path_weight_cost
+ORDER BY step_no;
+
+MATCH (target)
+WHERE id(target) = $partId AND (target:Component OR target:Connector)
+MATCH (a:Action)-[:REMOVES]->(target)
+WITH target, a
+MATCH (s:Start {name:'Start'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s, targetNode: a, relationshipWeightProperty:'weight'
+})
+YIELD totalCost, nodeIds, path
+WITH target, totalCost, path, gds.util.asNodes(nodeIds) AS ns
+WITH target, totalCost, path,
+     [n IN ns WHERE 'Action' IN labels(n)] AS acts,
+     [n IN ns WHERE 'Action' IN labels(n) | coalesce(n.time,1)] AS times
+WITH target, totalCost, path, acts, reduce(m=0, t IN times | m + t) AS total_minutes
+UNWIND acts AS act
+OPTIONAL MATCH (act)-[:REQUIRES_TOOL]->(t:Tool)
+WITH target, totalCost, total_minutes, path, collect(DISTINCT t.name) AS tools
+RETURN target.name AS part, totalCost AS path_weight_cost, total_minutes, tools, path;
+
+// target part + action that removes it (name, with fallback contains)
+MATCH (target)
+WHERE (target:Component OR target:Connector)
+  AND ( target.name = $part OR toLower(target.name) CONTAINS toLower($part) )
+WITH target LIMIT 1
+MATCH (a:Action)-[:REMOVES]->(target)
+WITH target, a
+
+// shortest route from Start to that action
+MATCH (s:Start {name:'Start'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s,
+  targetNode: a,
+  relationshipWeightProperty: 'weight'
+})
+YIELD totalCost, nodeIds, path
+WITH target, totalCost, path, gds.util.asNodes(nodeIds) AS ns
+
+// list of action nodes, total minutes
+WITH target, totalCost, path,
+     [n IN ns WHERE 'Action' IN labels(n)] AS acts,
+     [n IN ns WHERE 'Action' IN labels(n) | coalesce(n.time,1)] AS times
+WITH target, totalCost, path, acts, reduce(m=0, t IN times | m + t) AS total_minutes
+
+// FIX: unwind list before matching tools
+UNWIND acts AS act
+OPTIONAL MATCH (act)-[:REQUIRES_TOOL]->(t:Tool)
+WITH target, totalCost, total_minutes, path, collect(DISTINCT t.name) AS tools
+
+RETURN target.name AS part,
+       totalCost   AS path_weight_cost,
+       total_minutes,
+       tools,
+       path;
+
+:param partId => 24;
+
+:param part => 'Top Housing';
+
+MATCH (c:Connector) WHERE c.name IS NULL SET c.name = 'Connector ' + toString(id(c));
+MATCH (c:Component) WHERE c.name IS NULL SET c.name = 'Component ' + toString(id(c));
+
+// All parts that have a REMOVES edge (use these names!)
+MATCH (p)<-[:REMOVES]-(a:Action)
+RETURN labels(p)[0] AS type,
+       coalesce(p.name, labels(p)[0] + ' ' + toString(id(p))) AS part,
+       collect(DISTINCT a.name)[0..3] AS removed_by,
+       id(p) AS partId
+ORDER BY type, part;
+
+MATCH (target)
+WHERE (target:Component OR target:Connector) AND target.name = $part
+MATCH (a:Action)-[:REMOVES]->(target)
+WITH target, a
+
+MATCH (s:Start {name:'Start'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s, targetNode: a, relationshipWeightProperty:'weight'
+})
+YIELD totalCost, nodeIds
+WITH target, totalCost, gds.util.asNodes(nodeIds) AS ns
+
+UNWIND range(0, size(ns)-1) AS i
+WITH target, totalCost, i, ns AS nsAll, ns[i] AS n,
+     (CASE WHEN i < size(ns)-1 THEN ns[i+1] ELSE NULL END) AS n_next
+OPTIONAL MATCH (n)-[r:NEXT_STEP]->(n_next)
+OPTIONAL MATCH (n:Action)-[:REQUIRES_TOOL]->(t:Tool)
+RETURN target.name AS part,
+       i AS step_no,
+       coalesce(n.name, labels(n)[0]) AS node,
+       labels(n) AS labels,
+       n.time AS action_time,
+       t.name AS requires_tool,
+       r.weight AS edge_weight,
+       totalCost AS path_weight_cost
+ORDER BY step_no;
+
+MATCH (target)
+WHERE (target:Component OR target:Connector) AND target.name = $part
+MATCH (a:Action)-[:REMOVES]->(target)
+WITH target, a
+
+MATCH (s:Start {name:'Start'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s, targetNode: a, relationshipWeightProperty:'weight'
+})
+YIELD totalCost, nodeIds
+WITH target, totalCost, gds.util.asNodes(nodeIds) AS ns, range(0, size(nodeIds)-1) AS idxs
+UNWIND idxs AS i
+WITH target, totalCost, i, ns[i] AS n
+OPTIONAL MATCH (n:Action)-[:REQUIRES_TOOL]->(t:Tool)
+RETURN target.name AS part,
+       i AS step_no,
+       coalesce(n.name, labels(n)[0]) AS node,
+       labels(n) AS labels,
+       n.time AS action_time,
+       t.name AS requires_tool,
+       totalCost AS path_weight_cost
+ORDER BY step_no;
+
+:param part => 'Mouse buttons';
+
+MATCH (target)
+WHERE (target:Component OR target:Connector) AND target.name = $part
+MATCH (a:Action)-[:REMOVES]->(target)
+WITH target, a, (SELECT s IN nodes((:Start)-[:NEXT_STEP*]->(a)) | s)[0] AS dummy  // noop, keeps a bound
+MATCH (s:Start {name:'Start'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s, targetNode: a, relationshipWeightProperty:'weight'
+})
+YIELD totalCost, nodeIds
+WITH target, totalCost, gds.util.asNodes(nodeIds) AS ns
+WITH target, totalCost, ns, range(0, size(ns)-1) AS idxs
+UNWIND idxs AS i
+WITH target, totalCost, i, ns[i] AS n
+OPTIONAL MATCH (n:Action)-[:REQUIRES_TOOL]->(t:Tool)
+RETURN target.name AS part,
+       i AS step_no,
+       coalesce(n.name, labels(n)[0]) AS node,
+       labels(n) AS labels,
+       n.time AS action_time,
+       t.name AS requires_tool,
+       totalCost AS path_weight_cost
+ORDER BY step_no;
+
+MATCH (a:Action {name:'Action 38'}), (p:Component {name:'Top Housing'})
+MERGE (a)-[:REMOVES]->(p);
+
+MATCH (target)
+WHERE (target:Component OR target:Connector) AND target.name = $part
+MATCH (a:Action)-[:REMOVES]->(target)
+WITH target, a
+
+MATCH (s:Start {name:'Start'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s, targetNode: a, relationshipWeightProperty:'weight'
+})
+YIELD totalCost, nodeIds
+WITH target, totalCost, gds.util.asNodes(nodeIds) AS ns, range(0, size(nodeIds)-1) AS idxs
+UNWIND idxs AS i
+WITH target, totalCost, i, ns[i] AS n
+OPTIONAL MATCH (n:Action)-[:REQUIRES_TOOL]->(t:Tool)
+RETURN target.name AS part,
+       i AS step_no,
+       coalesce(n.name, labels(n)[0]) AS node,
+       labels(n) AS labels,
+       n.time AS action_time,
+       t.name AS requires_tool,
+       totalCost AS path_weight_cost
+ORDER BY step_no;
+
+// target part + action that removes it
+MATCH (target)
+WHERE (target:Component OR target:Connector) AND target.name = $part
+MATCH (a:Action)-[:REMOVES]->(target)
+WITH target, a
+
+// shortest route from Start to that action (uses your 'process' projection)
+MATCH (s:Start {name:'Start'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s,
+  targetNode: a,
+  relationshipWeightProperty: 'weight'
+})
+YIELD totalCost, nodeIds, path
+WITH target, totalCost, path, gds.util.asNodes(nodeIds) AS ns
+
+// list of action nodes on the route
+WITH target, totalCost, path, [n IN ns WHERE 'Action' IN labels(n)] AS acts,
+     reduce(m=0, x IN [n IN ns WHERE 'Action' IN labels(n) | coalesce(n.time,1)] | m + x) AS total_minutes
+
+// *** FIX: UNWIND the actions list before matching tools ***
+UNWIND acts AS act
+OPTIONAL MATCH (act)-[:REQUIRES_TOOL]->(t:Tool)
+WITH target, totalCost, total_minutes, path, collect(DISTINCT t.name) AS tools
+
+RETURN target.name AS part,
+       totalCost   AS path_weight_cost,
+       total_minutes,
+       tools,
+       path;
+
+:param part => 'Mouse buttons';
+
+// Find the action that REMOVES the chosen part
+MATCH (target)
+WHERE (target:Component OR target:Connector) AND target.name = $part
+MATCH (a:Action)-[:REMOVES]->(target)
+WITH target, a
+
+// Shortest (weighted) route from Start to that action
+MATCH (s:Start {name:'Start'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s,
+  targetNode: a,
+  relationshipWeightProperty: 'weight'
+})
+YIELD totalCost, nodeIds, path
+WITH target, totalCost, path, gds.util.asNodes(nodeIds) AS ns
+
+// time & tools along the route
+WITH target, totalCost, path,
+     [n IN ns WHERE 'Action' IN labels(n)] AS acts
+OPTIONAL MATCH (acts)-[:REQUIRES_TOOL]->(t:Tool)
+WITH target, totalCost, path, acts, collect(DISTINCT t.name) AS tools
+RETURN target.name AS part,
+       totalCost   AS path_weight_cost,
+       reduce(m=0, a IN acts | m + coalesce(a.time,1)) AS total_minutes,
+       tools,
+       path;
+
+:param part => 'Mouse buttons';
+
+MATCH (n:Component) RETURN 'Component' AS label, n.name AS part
+UNION
+MATCH (n:Connector) RETURN 'Connector' AS label, n.name AS part
+ORDER BY label, part;
+
+MATCH p=(c:Component)-[:JOINED_TO|JOINED_BY|MADE_OF*1..2]-(x)
+RETURN p;
+
+MATCH p=(s:Start)-[:NEXT_STEP*]->(e:End)
+RETURN p;
+
+:style
+{
+  "color": "#A3B1C2",
+  "background-color": "#0B1520",
+  "node": {
+    "caption": "name",
+    "size": "40px",
+    "color": "#D9E2EC",
+    "border-color": "#243B53",
+    "border-width": 1.5,
+    "icon": "none"
+  },
+  "relationship": {
+    "color": "#9FB3C8",
+    "thickness": "2px",
+    "caption": "type"
+  },
+  "labels": {
+    "Start":     {"color":"#0E9F6E","border-color":"#064E3B","size":"46px"},
+    "End":       {"color":"#F05252","border-color":"#7F1D1D","size":"46px"},
+    "Action":    {"color":"#60A5FA","border-color":"#1E3A8A"},
+    "Component": {"color":"#CBD5E1","border-color":"#334155"},
+    "Connector": {"color":"#FBBF24","border-color":"#B45309"},
+    "Tool":      {"color":"#C084FC","border-color":"#5B21B6"}
+  },
+  "relationships": {
+    "NEXT_STEP":     {"color":"#60A5FA","caption":"weight","thickness":"2px","arrow-filled":true},
+    "REMOVES":       {"color":"#F59E0B","caption":"REMOVES","thickness":"2px","dashed":true},
+    "REQUIRES_TOOL": {"color":"#C084FC","caption":"REQUIRES","thickness":"2px"},
+    "JOINED_TO":     {"color":"#FBBF24"},
+    "JOINED_BY":     {"color":"#FBBF24"},
+    "MADE_OF":       {"color":"#94A3B8"}
+  }
+}
+
+CALL gds.graph.drop('process', false);
+CALL gds.graph.project(
+  'process',
+  ['Start','Action','End'],
+  { NEXT_STEP: { properties:'weight', orientation:'UNDIRECTED' } }
+);
+
+MATCH p=()-[:MADE_OF]->() RETURN p LIMIT 25;
+
+MATCH p=()-[:REQUIRES_TOOL]->() RETURN p LIMIT 25;
+
+MATCH p=()-[:STRUCT_LINK]->() RETURN p LIMIT 25;
+
+MATCH (n:Material) RETURN n LIMIT 25;
+
+MATCH (n:Start) RETURN n LIMIT 25;
+
+MATCH (n:Connector) RETURN n LIMIT 25;
+
+MATCH (s:Start {name:'Start'}), (e:End {name:'End'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s, targetNode: e, relationshipWeightProperty: 'weight'
+})
+YIELD path
+RETURN path;
+
+MATCH p=(s:Start)-[:NEXT_STEP*]->(e:End) RETURN p;
+
+MERGE (none:Tool {name:'None'});
+// Example mapping — edit to your reality
+MATCH (a:Action {name:'Action 38'}) MERGE (a)-[:REQUIRES_TOOL]->(none);
+// Repeat for other actions with the right tool node instead of `none`;
+
+// full flow
+MATCH p=(s:Start)-[:NEXT_STEP*]->(e:End) RETURN p;
+
+// shortest path only (clean)
+MATCH (s:Start {name:'Start'}), (e:End {name:'End'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s, targetNode: e, relationshipWeightProperty: 'weight'
+})
+YIELD path
+RETURN path;
+
+MATCH ()-[:REMOVES]->() RETURN count(*) AS removes_edges;
+
+MATCH (target)<-[:REMOVES]-(a:Action)
+WITH DISTINCT target, a
+MATCH (s:Start {name:'Start'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s,
+  targetNode: a,
+  relationshipWeightProperty: 'weight'
+})
+YIELD totalCost, nodeIds
+WITH target, totalCost,
+     [n IN gds.util.asNodes(nodeIds) | n] AS ns
+WITH target,
+     totalCost AS weight_cost,
+     [n IN ns | coalesce(n.name, labels(n)[0])] AS steps,
+     [x IN ns WHERE 'Action' IN labels(x)] AS acts
+RETURN coalesce(target.name, labels(target)[0] + ' ' + toString(id(target))) AS part,
+       weight_cost,
+       reduce(t=0, a IN acts | t + coalesce(a.time,1)) AS total_minutes,
+       [a IN acts | coalesce(head([(a)-[:REQUIRES_TOOL]->(t:Tool) | t.name]), 'None')] AS tools,
+       steps
+ORDER BY part;
+
+MATCH (s:Start {name:'Start'}), (e:End {name:'End'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s, targetNode: e, relationshipWeightProperty: 'weight'
+})
+YIELD path
+WITH [x IN nodes(path) WHERE 'Action' IN labels(x)] AS acts
+WITH acts,
+     [a IN acts | coalesce(head([(a)-[:REQUIRES_TOOL]->(t:Tool) | t.name]), 'None')] AS tools
+WITH acts, tools,
+     reduce(sw=0, i IN range(1, size(tools)-1) |
+       sw + CASE WHEN tools[i] <> tools[i-1] THEN 1 ELSE 0 END) AS tool_switches
+RETURN [a IN acts | a.name] AS actions, tools, tool_switches;
+
+MATCH (s:Start {name:'Start'}), (e:End {name:'End'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s, targetNode: e, relationshipWeightProperty: 'weight'
+})
+YIELD path
+WITH [x IN nodes(path) WHERE 'Action' IN labels(x)] AS acts
+RETURN reduce(t=0, a IN acts | t + coalesce(a.time,1)) AS total_minutes,
+       [a IN acts | a.name] AS actions_in_order;
+
+MATCH (s:Start {name:'Start'}), (e:End {name:'End'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s, targetNode: e, relationshipWeightProperty: 'weight'
+})
+YIELD totalCost, nodeIds
+WITH totalCost, gds.util.asNodes(nodeIds) AS ns
+WITH totalCost, ns, range(0, size(ns)-1) AS idxs
+UNWIND idxs AS i
+WITH totalCost, i, ns[i] AS n
+OPTIONAL MATCH (n:Action)-[:REQUIRES_TOOL]->(t:Tool)
+RETURN i AS step_no,
+       coalesce(n.name, labels(n)[0]) AS node,
+       labels(n) AS labels,
+       n.time AS action_time,
+       t.name AS requires_tool,
+       totalCost AS path_weight_cost
+ORDER BY step_no;
+
+MATCH (a:Action) RETURN count(a) AS actions;
+MATCH (:Action)-[:NEXT_STEP]->(:Action) RETURN count(*) AS next_edges;
+MATCH (:Start)-[:NEXT_STEP]->(:Action)  RETURN count(*) AS start_links;
+MATCH (:Action)-[:NEXT_STEP]->(:End)    RETURN count(*) AS end_links;
+
+MATCH (s:Start {name:'Start'}), (e:End {name:'End'})
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s,
+  targetNode: e,
+  relationshipWeightProperty: 'weight'
+})
+YIELD totalCost, nodeIds, path
+RETURN totalCost AS weight_cost,
+       [n IN gds.util.asNodes(nodeIds) | coalesce(n.name, labels(n)[0])] AS steps,
+       path;
+
+CALL gds.graph.drop('process', false);
+CALL gds.graph.project(
+  'process',
+  ['Start','Action','End'],
+  { NEXT_STEP: { properties:'weight', orientation:'UNDIRECTED' } }
+);
+
+MATCH p=(s:Start)-[:NEXT_STEP*]->(e:End) RETURN p;
+
+// Ensure Start & End exist
+MERGE (:Start {name:'Start'});
+MERGE (:End   {name:'End'});
+
+// Remove any old NEXT_STEP edges
+MATCH ()-[r:NEXT_STEP]->() DELETE r;
+
+// Build ordered chain across ALL actions, then return first & last
+CALL {
+  MATCH (a:Action)
+  WITH a,
+       coalesce(toFloat(a.op),   1e9) AS ord1,
+       coalesce(toFloat(a.time), 1e9) AS ord2
+  ORDER BY ord1, ord2, a.name
+  WITH collect(a) AS acts
+  UNWIND range(0, size(acts)-2) AS i
+  WITH acts, i, acts[i] AS a, acts[i+1] AS b
+  MERGE (a)-[:NEXT_STEP {weight:1}]->(b)
+  WITH acts
+  RETURN head(acts) AS first, last(acts) AS last
+}
+
+// Attach Start -> first and last -> End
+MATCH (s:Start {name:'Start'}), (e:End {name:'End'})
+MERGE (s)-[:NEXT_STEP {weight:1}]->(first)
+MERGE (last)-[:NEXT_STEP {weight:1}]->(e);
+
+// Defaults and readable names
+MATCH (a:Action) SET a.time = coalesce(a.time, 1), a.name = coalesce(a.name, 'Action ' + toString(id(a)));
+MATCH ()-[r:NEXT_STEP]->() SET r.weight = coalesce(r.weight, 1);
+
+// Ensure Start & End exist
+MERGE (:Start {name:'Start'});
+MERGE (:End   {name:'End'});
+
+// Remove any old NEXT_STEP edges
+MATCH ()-[r:NEXT_STEP]->() DELETE r;
+
+// Order actions and create chain, return first & last
+CALL {
+  MATCH (a:Action)
+  WITH a,
+       coalesce(toFloat(a.op),   1e9) AS ord1,
+       coalesce(toFloat(a.time), 1e9) AS ord2
+  ORDER BY ord1, ord2, a.name
+  WITH collect(a) AS acts
+  UNWIND range(0, size(acts)-2) AS i
+  MERGE (acts[i])-[:NEXT_STEP {weight:1}]->(acts[i+1])
+  RETURN head(acts) AS first, last(acts) AS last
+}
+
+// Attach Start -> first, last -> End
+MATCH (s:Start {name:'Start'}), (e:End {name:'End'})
+MERGE (s)-[:NEXT_STEP {weight:1}]->(first)
+MERGE (last)-[:NEXT_STEP {weight:1}]->(e);
+
+// Default time if missing
+MATCH (a:Action) SET a.time = coalesce(a.time, 1);
+
+// wipe any old NEXT_STEP edges
+MATCH ()-[r:NEXT_STEP]->() DELETE r;
+
+// order actions: op if present, then time if present, else name
+MATCH (a:Action)
+WITH a,
+     coalesce(toFloat(a.op), 1e9)  AS ord1,
+     coalesce(toFloat(a.time), 1e9) AS ord2
+ORDER BY ord1, ord2, a.name
+WITH collect(a) AS acts
+
+// connect each consecutive pair
+UNWIND range(0, size(acts)-2) AS i
+WITH acts[i] AS a, acts[i+1] AS b
+MERGE (a)-[:NEXT_STEP {weight:1}]->(b);
+
+// attach Start to first, End to last
+WITH acts
+MATCH (s:Start {name:'Start'}), (e:End {name:'End'})
+WITH s,e, acts, head(acts) AS first, last(acts) AS last
+MERGE (s)-[:NEXT_STEP {weight:1}]->(first)
+MERGE (last)-[:NEXT_STEP {weight:1}]->(e);
+
+// ensure defaults exist
+MATCH ()-[r:NEXT_STEP]->() SET r.weight = coalesce(r.weight, 1);
+MATCH (a:Action)            SET a.time   = coalesce(a.time,   1);
+
+MATCH (a:Action)
+SET a.name = coalesce(a.name, 'Action ' + toString(id(a)));
+
+// keep the named ones; delete nameless duplicates
+MATCH (x:Start) WHERE x.name IS NULL DETACH DELETE x;
+MATCH (x:End)   WHERE x.name IS NULL DETACH DELETE x;
+
+// make sure we have them
+MERGE (:Start {name:'Start'});
+MERGE (:End   {name:'End'});
+
+:use neo4j
+
+CALL gds.graph.list() YIELD graphName, nodeCount, relationshipCount, schema
+RETURN graphName, nodeCount, relationshipCount, schema;
+
+MATCH (a)-[r]->(b)
+RETURN id(r) AS rel_id,
+       type(r) AS type,
+       id(a) AS start_id, labels(a) AS start_labels, coalesce(a.name,'') AS start_name,
+       id(b) AS end_id,   labels(b) AS end_labels,   coalesce(b.name,'') AS end_name,
+       r.weight AS weight, r.time AS rel_time, r.op AS rel_op, r.tool AS rel_tool, r.name AS rel_name
+ORDER BY type, start_id, end_id;
+
+CALL {
+  MATCH (n:Start)
+  RETURN id(n) AS id, 'Start' AS label, n.name AS name,
+         null AS time, null AS op, null AS material, null AS weight, null AS type, null AS tool
+  UNION ALL
+  MATCH (n:End)
+  RETURN id(n) AS id, 'End' AS label, n.name AS name,
+         null AS time, null AS op, null AS material, null AS weight, null AS type, null AS tool
+  UNION ALL
+  MATCH (n:Action)
+  RETURN id(n) AS id, 'Action' AS label, n.name AS name,
+         n.time AS time, n.op AS op, null AS material, null AS weight, null AS type, null AS tool
+  UNION ALL
+  MATCH (n:Component)
+  RETURN id(n) AS id, 'Component' AS label, n.name AS name,
+         null AS time, null AS op, n.material AS material, n.weight AS weight, null AS type, null AS tool
+  UNION ALL
+  MATCH (n:Connector)
+  RETURN id(n) AS id, 'Connector' AS label, coalesce(n.name,'connector_'+toString(id(n))) AS name,
+         null AS time, null AS op, null AS material, null AS weight, n.type AS type, n.tool AS tool
+  UNION ALL
+  MATCH (n:Tool)
+  RETURN id(n) AS id, 'Tool' AS label, n.name AS name,
+         null AS time, null AS op, null AS material, null AS weight, null AS type, null AS tool
+}
+RETURN *
+ORDER BY label, name;
+
+:use neo4j
+
+MATCH (s:Start) WITH s LIMIT 1
+MATCH (e:End)   WITH s,e LIMIT 1
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s, targetNode: e, relationshipWeightProperty: 'weight'
+})
+YIELD path
+WITH [x IN nodes(path) WHERE 'Action' IN labels(x)] AS acts
+WITH acts,
+     [a IN acts | coalesce(head([(a)-[:REQUIRES_TOOL]->(t:Tool) | t.name]), 'None')] AS tools
+WITH acts, tools,
+     reduce(sw=0, i IN range(1, size(tools)-1) |
+       sw + CASE WHEN tools[i] <> tools[i-1] THEN 1 ELSE 0 END) AS tool_switches
+RETURN [a IN acts | a.name] AS actions, tools, tool_switches;
+
+MATCH (s:Start) WITH s LIMIT 1
+MATCH (e:End)   WITH s,e LIMIT 1
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s, targetNode: e, relationshipWeightProperty: 'weight'
+})
+YIELD path
+WITH [x IN nodes(path) WHERE 'Action' IN labels(x)] AS acts
+RETURN reduce(t=0, a IN acts | t + coalesce(a.time,1)) AS total_minutes,
+       [a IN acts | a.name] AS actions_in_order;
+
+MATCH (s:Start) WITH s LIMIT 1
+MATCH (e:End)   WITH s,e LIMIT 1
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s,
+  targetNode: e,
+  relationshipWeightProperty: 'weight'
+})
+YIELD totalCost, nodeIds, path
+RETURN totalCost AS weight_cost,
+       [n IN gds.util.asNodes(nodeIds) | coalesce(n.name, labels(n)[0])] AS steps,
+       path;
+
+CALL gds.graph.drop('process', false);
+CALL gds.graph.project(
+  'process',
+  ['Start','Action','End'],
+  { NEXT_STEP: { properties:'weight', orientation:'UNDIRECTED' } }
+);
+
+MERGE (s:Start {name:'Start'})
+MERGE (e:End   {name:'End'});
+
+// default weight on any NEXT_STEP
+MATCH ()-[r:NEXT_STEP]->() SET r.weight = coalesce(r.weight,1);
+
+// Start -> any action with no incoming NEXT_STEP
+MATCH (s:Start), (a:Action)
+WHERE NOT (:Action)-[:NEXT_STEP]->(a)
+MERGE (s)-[:NEXT_STEP {weight:1}]->(a);
+
+// Any action with no outgoing NEXT_STEP -> End
+MATCH (e:End), (a:Action)
+WHERE NOT (a)-[:NEXT_STEP]->(:Action)
+MERGE (a)-[:NEXT_STEP {weight:1}]->(e);
+
+// Quick counts (should be > 0)
+MATCH (:Action)-[r:NEXT_STEP]->(:Action) RETURN count(r) AS action_links;
+
+// Order: by op (if any), then time (if any), then name
+MATCH (a:Action)
+WITH a,
+     coalesce(toFloat(a.op), 1e9)  AS ord1,
+     coalesce(toFloat(a.time), 1e9) AS ord2
+ORDER BY ord1 ASC, ord2 ASC, a.name ASC
+WITH collect(a) AS acts
+UNWIND range(0, size(acts)-2) AS i
+WITH acts[i] AS a, acts[i+1] AS b
+MERGE (a)-[:NEXT_STEP {weight:1}]->(b);
+
+// Use 'op' if you have it. Converts to number for ordering.
+MATCH (a:Action)
+WHERE a.op IS NOT NULL
+WITH a, toFloat(a.op) AS opn
+ORDER BY opn ASC, a.name
+WITH collect(a) AS acts
+UNWIND range(0, size(acts)-2) AS i
+WITH acts[i] AS a, acts[i+1] AS b
+MERGE (a)-[:NEXT_STEP {weight:1}]->(b);
+
+MATCH (a:Action) WHERE exists(a.op)
+WITH a ORDER BY toInteger(a.op) ASC
+WITH collect(a) AS acts
+UNWIND range(0, size(acts)-2) AS i
+WITH acts[i] AS a, acts[i+1] AS b
+MERGE (a)-[:NEXT_STEP {weight:1}]->(b);
+
+MERGE (:Start {name:'Start'}) MERGE (:End {name:'End'});
+
+MATCH (a:Action)-[:PRECEDES]->(b:Action)
+MERGE (a)-[:NEXT_STEP {weight:1}]->(b);
+
+MATCH (a:Action)-[:NEXT_ALLOWED]->(b:Action)
+MERGE (a)-[:NEXT_STEP {weight:1}]->(b);
+
+// How many NEXT_STEP edges exist at all?
+MATCH ()-[r:NEXT_STEP]->() RETURN count(r) AS next_step_edges;
+
+// Do Start and End touch the chain?
+MATCH (:Start)-[:NEXT_STEP]->(:Action) RETURN count(*) AS start_out;
+MATCH (:Action)-[:NEXT_STEP]->(:End)   RETURN count(*) AS end_in;
+
+MATCH (s:Start) WITH s LIMIT 1
+MATCH (e:End)   WITH s,e LIMIT 1
+CALL gds.shortestPath.dijkstra.stream('process', {
+  sourceNode: s, targetNode: e, relationshipWeightProperty: 'weight'
+})
+YIELD path
+WITH [x IN nodes(path) WHERE 'Action' IN labels(x)] AS acts
+RETURN reduce(t=0, a IN acts | t + coalesce(a.time,1)) AS total_minutes,
+       [a IN acts | a.name] AS actions_in_order;
+
+MATCH p=(s:Start)-[:NEXT_STEP*..100]-(e:End)
+RETURN p LIMIT 1;
+
+MATCH (n:Action) RETURN n LIMIT 25;
+
+MATCH p=()-[:JOINED_BY]->() RETURN p LIMIT 25;
+
+MATCH p=()-[:PRECEDES]->() RETURN p LIMIT 25;
+
+MATCH p=()-[:MADE_OF]->() RETURN p LIMIT 25;
+
+MATCH (n:Material) RETURN n LIMIT 25;
+
+MATCH (n:Start) RETURN n LIMIT 25;
+
+MATCH p=()-[:REMOVES]->() RETURN p LIMIT 25;
+
+MATCH p=()-[:MADE_OF]->() RETURN p LIMIT 25;
+
+MATCH (n:Component) RETURN n LIMIT 25;
+
+MATCH p=(s:Start)-[:NEXT_STEP*..100]-(e:End)
+RETURN p LIMIT 1;
+
+MATCH p=(s:Start)-[:NEXT_STEP*..100]-(e:End)
+RETURN p LIMIT 1;
+
+// Make sure Start & End exist
+MERGE (s:Start {name:'Start'})
+MERGE (e:End   {name:'End'});
+
+// If your data uses PRECEDES or NEXT_ALLOWED, convert to NEXT_STEP
+MATCH (a:Action)-[:PRECEDES]->(b:Action)
+MERGE (a)-[:NEXT_STEP {weight:1}]->(b);
+
+MATCH (a:Action)-[:NEXT_ALLOWED]->(b:Action)
+MERGE (a)-[:NEXT_STEP {weight:1}]->(b);
+
+// Ensure every NEXT_STEP has a weight, every Action has a time
+MATCH ()-[r:NEXT_STEP]->() SET r.weight = coalesce(r.weight, 1);
+MATCH (a:Action)             SET a.time   = coalesce(a.time,   1);
+
+// Wire Start to actions with no incoming, and End from actions with no outgoing
+MATCH (s:Start), (a:Action)
+WHERE NOT (:Action)-[:NEXT_STEP]->(a)
+MERGE (s)-[:NEXT_STEP {weight:1}]->(a);
+
+MATCH (e:End), (a:Action)
+WHERE NOT (a)-[:NEXT_STEP]->(:Action)
+MERGE (a)-[:NEXT_STEP {weight:1}]->(e);
+
+// Quick counts
+MATCH (:Action)-[r:NEXT_STEP]->(:Action) RETURN count(r) AS action_next_steps;
+
+MATCH (n) 
+WHERE n.tool IS NOT NULL
+RETURN DISTINCT "node" as entity, n.tool AS tool LIMIT 25
+UNION ALL 
+MATCH ()-[r]-() 
+WHERE r.tool IS NOT NULL
+RETURN DISTINCT "relationship" AS entity, r.tool AS tool LIMIT 25;
+
+MATCH p=(s:Start)-[:NEXT_STEP*..100]-(e:End)
+RETURN p LIMIT 1;
+
+CALL gds.graph.drop('process', false);
+
+CALL gds.graph.project(
+  'process',
+  ['Start','Action','End'],
+  { NEXT_STEP: { properties:'weight', orientation:'UNDIRECTED' } }
+);
+
+CALL gds.graph.list('process')
+YIELD nodeCount, relationshipCount, schema
+RETURN nodeCount, relationshipCount, schema;
